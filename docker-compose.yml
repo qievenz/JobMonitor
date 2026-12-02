@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: workana-monitor
+    container_name: job-monitor
     restart: unless-stopped
     env_file:
       - path: .env
