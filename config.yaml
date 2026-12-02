@@ -1,0 +1,69 @@
+# Configuración del monitor público de Workana -> Telegram
+
+monitor:
+  db_path: /data/monitor.db
+  poll_interval_seconds: 300
+  poll_jitter_seconds: 30
+  request_timeout_seconds: 20
+  inter_search_delay_seconds: 2.5
+  seed_on_first_run: true
+  notify_on_startup_seed: true
+  block_alert_cooldown_seconds: 3600
+  backoff_base_seconds: 60
+  backoff_max_seconds: 3600
+  description_max_chars: 280
+  accept_language: "es-ES,es;q=0.9,en;q=0.8"
+  log_level: INFO
+
+# Múltiples URLs públicas de búsqueda de Workana (solo lectura, sin login).
+# También puedes sobrescribirlas con la variable de entorno WORKANA_SEARCH_URLS.
+searches:
+  - name: "IT Pago Verificado + Pocas Pujas (1d)"
+    url: "https://www.workana.com/jobs?category=it-programming&client_history=1&has_few_bids=1&language=en%2Ces&publication=1d"
+    enabled: true
+
+  - name: "Skills Core (.NET / Python / React / Android)"
+    url: "https://www.workana.com/jobs?skills=c-1%2Cpython%2Cnet%2Creact-js%2Cnet-core%2Candroid&language=en%2Ces&publication=1d"
+    enabled: true
+    # Opcional: puedes definir filtros específicos por búsqueda aquí:
+    # filters:
+    #   max_bids: 15
+    #   require_verified_payment: false
+
+# Filtros globales locales aplicados sobre cada proyecto parseado
+filters:
+  # Máximo de propuestas actuales para alertar (null para desactivar)
+  max_bids: 10
+
+  # Si es true, solo alerta proyectos de clientes con método de pago verificado
+  require_verified_payment: false
+
+  # Si es true, descarta proyectos que no coincidan con ninguna include_keyword
+  require_include_match: false
+
+  # Etiqueta y destaca coincidencias fuertes en la alerta de Telegram
+  include_keywords:
+    - "c#"
+    - ".net"
+    - "python"
+    - "api"
+    - "scraping"
+    - "playwright"
+    - "docker"
+    - "postgresql"
+    - "react"
+    - "typescript"
+    - "esp32"
+
+  # Descarta ruido (se evalúa sobre título, descripción y skills)
+  exclude_keywords:
+    - "wordpress"
+    - "shopify"
+    - "1xbet"
+    - "apuestas"
+
+telegram:
+  # Se recomienda configurar TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID vía .env
+  timeout_seconds: 15
+  max_retries: 4
+  retry_base_seconds: 2

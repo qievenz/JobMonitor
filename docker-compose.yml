@@ -1,0 +1,54 @@
+services:
+  workana-monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: workana-monitor
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      DB_PATH: /data/monitor.db
+      TZ: America/Argentina/Buenos_Aires
+    volumes:
+      - ./data:/data
+      - ./config.yaml:/app/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+services:
+  periphery:
+    image: ghcr.io/moghtech/komodo-periphery:2
+    container_name: komodo-periphery
+    labels:
+      komodo.skip: ""
+    init: true
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc:/proc
+      - periphery-keys:/config/keys
+      # Debe ser exactamente la misma ruta dentro y fuera del contenedor
+      - /etc/komodo:/etc/komodo
+    environment:
+      # Usa ws://IP_CORE:9120 en LAN o wss://tu-dominio si usas HTTPS/proxy
+      - PERIPHERY_CORE_ADDRESS=ws://192.168.0.102:9120
+      - PERIPHERY_CORE_PUBLIC_KEY=MCowBQYDK2VuAyEAWXAglABJfh2PYPKZyx9FoBG0mB3wDLicrclnCdWnPl4=
+      - PERIPHERY_CONNECT_AS=lxc-512mb
+      - PERIPHERY_ROOT_DIRECTORY=/etc/komodo
+      - TZ=America/Argentina/Buenos_Aires
+
+volumes:
+  periphery-keys:
