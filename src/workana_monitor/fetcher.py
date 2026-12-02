@@ -45,19 +45,31 @@ class WorkanaFetcher:
         self.close()
 
     def fetch_html(self, url: str) -> str:
+        return self.fetch(url, source="workana")
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        accept: str | None = None,
+        source: str = "",
+    ) -> str:
+        headers = {"Accept": accept} if accept else None
         try:
-            response = self._client.get(url)
+            response = self._client.get(url, headers=headers)
         except httpx.HTTPError as exc:
-            raise FetchNetworkError(url=url, reason=str(exc)) from exc
+            raise FetchNetworkError(url=url, reason=str(exc), source=source) from exc
 
         status = response.status_code
         cf_mitigated = response.headers.get("cf-mitigated", "").lower()
+        source_label = source or "remote source"
 
         if status in _BLOCK_STATUS_CODES:
             raise FetchBlockedError(
                 url=url,
                 status_code=status,
-                reason=f"HTTP {status} received from Workana/CDN",
+                reason=f"HTTP {status} received from {source_label}/CDN",
+                source=source,
             )
 
         if cf_mitigated == "challenge":
@@ -65,22 +77,32 @@ class WorkanaFetcher:
                 url=url,
                 status_code=status,
                 reason="Cloudflare challenge header (cf-mitigated: challenge)",
+                source=source,
             )
 
         body = response.text
-        challenge_reason = detect_challenge_page(body)
-        if challenge_reason is not None:
-            raise FetchBlockedError(
-                url=url,
-                status_code=status,
-                reason=challenge_reason,
-            )
+        content_type = response.headers.get("content-type", "").lower()
+        body_prefix = body.lstrip()[:32].lower()
+        looks_like_html = (
+            "html" in content_type
+            or body_prefix.startswith(("<!doctype html", "<html"))
+        )
+        if looks_like_html:
+            challenge_reason = detect_challenge_page(body)
+            if challenge_reason is not None:
+                raise FetchBlockedError(
+                    url=url,
+                    status_code=status,
+                    reason=challenge_reason,
+                    source=source,
+                )
 
         if status >= 400:
             raise FetchNetworkError(
                 url=url,
                 status_code=status,
                 reason=f"Unexpected HTTP {status}",
+                source=source,
             )
 
         return body

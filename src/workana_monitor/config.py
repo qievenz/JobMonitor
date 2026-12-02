@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from .sources import SUPPORTED_SOURCES, infer_source_from_url, normalize_source_name
+
 
 @dataclass(frozen=True, slots=True)
 class FilterConfig:
@@ -15,6 +17,9 @@ class FilterConfig:
     exclude_keywords: tuple[str, ...] = ()
     require_verified_payment: bool = False
     require_include_match: bool = False
+    require_remote: bool = False
+    allowed_locations: tuple[str, ...] = ()
+    exclude_locations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +28,20 @@ class SearchConfig:
     url: str
     enabled: bool = True
     filters: FilterConfig | None = None
+    source: str = ""
+
+    def __post_init__(self) -> None:
+        resolved = (
+            normalize_source_name(self.source)
+            if self.source
+            else infer_source_from_url(self.url)
+        )
+        if resolved not in SUPPORTED_SOURCES:
+            raise ValueError(
+                f"Unsupported source {self.source!r} for search {self.name!r}. "
+                f"Supported: {', '.join(sorted(SUPPORTED_SOURCES))}"
+            )
+        object.__setattr__(self, "source", resolved)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,12 +111,28 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
     require_include = bool(
         data.get("require_include_match", default.require_include_match)
     )
+    require_remote = bool(
+        data.get("require_remote", default.require_remote)
+    )
+    allowed_locations = (
+        _to_str_tuple(data["allowed_locations"])
+        if "allowed_locations" in data
+        else default.allowed_locations
+    )
+    exclude_locations = (
+        _to_str_tuple(data["exclude_locations"])
+        if "exclude_locations" in data
+        else default.exclude_locations
+    )
     return FilterConfig(
         max_bids=max_bids,
         include_keywords=include_keywords,
         exclude_keywords=exclude_keywords,
         require_verified_payment=require_verified,
         require_include_match=require_include,
+        require_remote=require_remote,
+        allowed_locations=allowed_locations,
+        exclude_locations=exclude_locations,
     )
 
 
@@ -120,6 +155,7 @@ def _parse_searches(raw_searches: Any, global_filters: FilterConfig) -> tuple[Se
                 continue
             name = str(entry.get("name") or f"Search #{idx}").strip()
             enabled = bool(entry.get("enabled", True))
+            source = str(entry.get("source") or "").strip()
             override_filters = (
                 _parse_filter_config(entry["filters"], base=global_filters)
                 if "filters" in entry and entry["filters"] is not None
@@ -131,6 +167,7 @@ def _parse_searches(raw_searches: Any, global_filters: FilterConfig) -> tuple[Se
                     url=url,
                     enabled=enabled,
                     filters=override_filters,
+                    source=source,
                 )
             )
     return tuple(searches)

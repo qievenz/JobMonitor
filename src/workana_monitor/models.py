@@ -22,6 +22,11 @@ class Job:
     is_urgent: bool = False
     is_featured: bool = False
     search_name: str = ""
+    source: str = "workana"
+    company: str = ""
+    employment_type: str = ""
+    location_restrictions: tuple[str, ...] = ()
+    is_remote: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,24 +41,38 @@ class MonitorError(Exception):
 
 
 class FetchBlockedError(MonitorError):
-    """Raised when Workana responds with a block, rate limit, or anti-bot challenge."""
+    """Raised when a job source responds with a block, rate limit, or anti-bot challenge."""
 
-    def __init__(self, url: str, reason: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        url: str,
+        reason: str,
+        status_code: int | None = None,
+        source: str = "",
+    ) -> None:
         super().__init__(f"Blocked fetching {url} (status={status_code}): {reason}")
         self.url = url
         self.reason = reason
         self.status_code = status_code
+        self.source = source
 
 
 class FetchNetworkError(MonitorError):
     """Raised on transient HTTP/network failures (timeouts, DNS, 5xx)."""
 
-    def __init__(self, url: str, reason: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        url: str,
+        reason: str,
+        status_code: int | None = None,
+        source: str = "",
+    ) -> None:
         super().__init__(f"Network error fetching {url} (status={status_code}): {reason}")
         self.url = url
         self.reason = reason
         self.status_code = status_code
+        self.source = source
 
 
 class ParseError(MonitorError):
-    """Raised when the response HTML does not match expected Workana structures."""
+    """Raised when the response payload does not match expected source structures."""

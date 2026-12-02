@@ -10,7 +10,9 @@ def test_default_project_config_yaml_is_valid() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     cfg = load_config(repo_root / "config.yaml")
 
-    assert len(cfg.searches) == 2
+    sources = {s.source for s in cfg.searches}
+    assert sources == {"workana", "himalayas", "remoteok", "weworkremotely", "getonboard"}
+    assert len(cfg.searches) == 9
     assert cfg.filters.max_bids == 10
     assert "c#" in cfg.filters.include_keywords
     assert ".net" in cfg.filters.include_keywords
@@ -19,6 +21,13 @@ def test_default_project_config_yaml_is_valid() -> None:
     assert cfg.seed_on_first_run is True
     assert cfg.poll_interval_seconds == 300
     assert cfg.poll_jitter_seconds == 30
+
+    himalayas_search = next(s for s in cfg.searches if s.source == "himalayas")
+    himalayas_filters = cfg.effective_filters(himalayas_search)
+    assert himalayas_filters.require_include_match is True
+    assert himalayas_filters.require_remote is True
+    assert "latam" in himalayas_filters.allowed_locations
+    assert "argentina" in himalayas_filters.allowed_locations
 
 
 def test_cli_flags_parse() -> None:

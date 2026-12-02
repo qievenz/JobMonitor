@@ -30,6 +30,7 @@ class JobStorage:
                     url TEXT NOT NULL,
                     title TEXT NOT NULL,
                     search_name TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'workana',
                     first_seen_at TEXT NOT NULL,
                     last_seen_at TEXT NOT NULL,
                     bids_count INTEGER,
@@ -38,6 +39,14 @@ class JobStorage:
                 )
                 """
             )
+            columns = {
+                str(row["name"])
+                for row in self._conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            if "source" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT 'workana'"
+                )
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS monitor_state (
@@ -83,6 +92,20 @@ class JobStorage:
     def mark_initialized(self) -> None:
         self.set_state("initialized", "1")
 
+    def is_source_initialized(self, source: str) -> bool:
+        key = f"source_initialized:{source}"
+        if self.get_state(key) == "1":
+            return True
+        row = self._conn.execute(
+            "SELECT 1 FROM jobs WHERE source = ? LIMIT 1",
+            (source,),
+        ).fetchone()
+        return row is not None
+
+    def mark_source_initialized(self, source: str) -> None:
+        self.set_state(f"source_initialized:{source}", "1")
+        self.set_state("initialized", "1")
+
     def get_job(self, job_slug: str) -> sqlite3.Row | None:
         return self._conn.execute(
             "SELECT * FROM jobs WHERE job_slug = ?",
@@ -111,17 +134,18 @@ class JobStorage:
                 self._conn.execute(
                     """
                     INSERT INTO jobs (
-                        job_slug, url, title, search_name,
+                        job_slug, url, title, search_name, source,
                         first_seen_at, last_seen_at, bids_count,
                         notified, filter_status
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job.slug,
                         job.url,
                         job.title,
                         job.search_name,
+                        job.source,
                         now,
                         now,
                         job.bids_count,
@@ -164,9 +188,16 @@ class JobStorage:
                 (status, _utc_now_iso(), job_slug),
             )
 
-    def can_send_block_alert(self, cooldown_seconds: int, now: datetime | None = None) -> bool:
+    def can_send_block_alert(
+        self,
+        cooldown_seconds: int,
+        now: datetime | None = None,
+        *,
+        source: str | None = None,
+    ) -> bool:
         current = now or datetime.now(timezone.utc)
-        raw_last = self.get_state("last_block_alert_at")
+        key = f"last_block_alert_at:{source}" if source else "last_block_alert_at"
+        raw_last = self.get_state(key)
         if not raw_last:
             return True
         try:
@@ -175,9 +206,15 @@ class JobStorage:
             return True
         return (current - last_dt).total_seconds() >= cooldown_seconds
 
-    def record_block_alert(self, now: datetime | None = None) -> None:
+    def record_block_alert(
+        self,
+        now: datetime | None = None,
+        *,
+        source: str | None = None,
+    ) -> None:
         current = now or datetime.now(timezone.utc)
-        self.set_state("last_block_alert_at", current.isoformat())
+        key = f"last_block_alert_at:{source}" if source else "last_block_alert_at"
+        self.set_state(key, current.isoformat())
 
     def count_jobs(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()

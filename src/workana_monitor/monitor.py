@@ -9,7 +9,7 @@ from .config import MonitorConfig
 from .fetcher import WorkanaFetcher, compute_backoff_seconds
 from .filters import evaluate_job
 from .models import FetchBlockedError, FetchNetworkError, ParseError
-from .parser import parse_workana_jobs_html
+from .sources import accept_header_for_source, parse_source_payload
 from .storage import JobStorage
 from .telegram import (
     TelegramNotifier,
@@ -59,41 +59,74 @@ class WorkanaMonitor:
 
     def run_cycle(self) -> CycleStats:
         stats = CycleStats()
-        is_seed_cycle = (
-            not self._dry_run
-            and self._config.seed_on_first_run
-            and not self._storage.is_initialized()
-        )
-        if is_seed_cycle:
-            logger.info("First run detected with seed_on_first_run=true; indexing baseline jobs without alerts.")
+        seed_sources: set[str] = set()
+        if not self._dry_run and self._config.seed_on_first_run:
+            for search in self._config.searches:
+                if not self._storage.is_source_initialized(search.source):
+                    seed_sources.add(search.source)
+        if seed_sources:
+            logger.info(
+                "First run detected for sources=%s with seed_on_first_run=true; "
+                "indexing baseline jobs without alerts.",
+                sorted(seed_sources),
+            )
 
         cycle_seen_slugs: set[str] = set()
         any_blocked = False
         first_block_error: FetchBlockedError | None = None
+        seeded_sources_ok: set[str] = set()
+        seeded_searches_ok = 0
 
         for idx, search in enumerate(self._config.searches):
             if idx > 0 and self._config.inter_search_delay_seconds > 0:
                 self._sleep(self._config.inter_search_delay_seconds)
 
-            logger.info("Checking search %r", search.name)
+            is_seed_search = search.source in seed_sources
+            logger.info("Checking search %r (source=%s)", search.name, search.source)
             try:
-                html_text = self._fetcher.fetch_html(search.url)
-                jobs = parse_workana_jobs_html(html_text, search_name=search.name)
+                payload = self._fetcher.fetch(
+                    search.url,
+                    accept=accept_header_for_source(search.source),
+                    source=search.source,
+                )
+                jobs = parse_source_payload(
+                    search.source,
+                    payload,
+                    search_name=search.name,
+                )
             except FetchBlockedError as exc:
                 stats.searches_blocked += 1
                 any_blocked = True
                 if first_block_error is None:
                     first_block_error = exc
-                logger.warning("Blocked on search %r: %s", search.name, exc)
+                logger.warning(
+                    "Blocked on search %r (source=%s): %s",
+                    search.name,
+                    search.source,
+                    exc,
+                )
                 continue
             except (FetchNetworkError, ParseError) as exc:
                 stats.searches_failed += 1
-                logger.error("Error on search %r: %s", search.name, exc)
+                logger.error(
+                    "Error on search %r (source=%s): %s",
+                    search.name,
+                    search.source,
+                    exc,
+                )
                 continue
 
             stats.searches_ok += 1
             stats.jobs_fetched += len(jobs)
-            logger.info("Parsed %d jobs from %r", len(jobs), search.name)
+            if is_seed_search:
+                seeded_sources_ok.add(search.source)
+                seeded_searches_ok += 1
+            logger.info(
+                "Parsed %d jobs from %r (source=%s)",
+                len(jobs),
+                search.name,
+                search.source,
+            )
 
             effective_filters = self._config.effective_filters(search)
             for job in jobs:
@@ -108,7 +141,7 @@ class WorkanaMonitor:
                     if existing["filter_status"] != "pending" or existing["notified"] == 1:
                         continue
 
-                if is_seed_cycle:
+                if is_seed_search:
                     self._storage.upsert_seen_job(job, notified=False, filter_status="seeded")
                     stats.jobs_seeded += 1
                     continue
@@ -120,22 +153,29 @@ class WorkanaMonitor:
                         self._storage.mark_filter_status(job.slug, "filtered_out")
                     else:
                         logger.info(
-                            "[DRY-RUN] FILTERED job=%s bids=%s reason=%s",
+                            "[DRY-RUN] FILTERED source=%s job=%s bids=%s reason=%s",
+                            job.source,
                             job.slug,
                             job.bids_count,
                             result.reject_reason,
                         )
                     stats.jobs_filtered += 1
-                    logger.debug("Filtered job %s (%s)", job.slug, result.reject_reason)
+                    logger.debug(
+                        "Filtered job %s (source=%s, reason=%s)",
+                        job.slug,
+                        job.source,
+                        result.reject_reason,
+                    )
                     continue
 
                 if self._dry_run:
                     logger.info(
-                        "[DRY-RUN] MATCH job=%s bids=%s budget=%r verified=%s matches=%s",
+                        "[DRY-RUN] MATCH source=%s job=%s title=%r loc=%s budget=%r matches=%s",
+                        job.source,
                         job.slug,
-                        job.bids_count,
+                        job.title,
+                        job.country,
                         job.budget,
-                        job.has_verified_payment,
                         result.matched_include_keywords,
                     )
                     stats.jobs_notified += 1
@@ -152,23 +192,34 @@ class WorkanaMonitor:
                     self._storage.mark_notified(job.slug)
                     stats.jobs_notified += 1
                     logger.info(
-                        "Notified job=%s bids=%s verified=%s matches=%s",
+                        "Notified source=%s job=%s bids=%s matches=%s",
+                        job.source,
                         job.slug,
                         job.bids_count,
-                        job.has_verified_payment,
                         result.matched_include_keywords,
                     )
                 else:
                     stats.jobs_notify_failed += 1
-                    logger.error("Telegram notification failed for job=%s; will retry later.", job.slug)
+                    logger.error(
+                        "Telegram notification failed for job=%s (source=%s); will retry later.",
+                        job.slug,
+                        job.source,
+                    )
 
-        if is_seed_cycle and stats.searches_ok > 0:
-            self._storage.mark_initialized()
-            logger.info("Baseline seed complete: %d jobs indexed.", stats.jobs_seeded)
+        if seeded_sources_ok:
+            ordered_sources = tuple(sorted(seeded_sources_ok))
+            for src in ordered_sources:
+                self._storage.mark_source_initialized(src)
+            logger.info(
+                "Baseline seed complete for sources=%s: %d jobs indexed.",
+                ordered_sources,
+                stats.jobs_seeded,
+            )
             if self._config.notify_on_startup_seed and not self._dry_run:
                 seed_msg = format_seed_message(
                     indexed_count=stats.jobs_seeded,
-                    searches_count=stats.searches_ok,
+                    searches_count=seeded_searches_ok,
+                    sources=ordered_sources,
                 )
                 self._notifier.send_html(seed_msg)
 
@@ -198,8 +249,12 @@ class WorkanaMonitor:
             logger.warning("[DRY-RUN] Block alert suppressed: %s", error)
             return
 
-        if not self._storage.can_send_block_alert(self._config.block_alert_cooldown_seconds):
-            logger.info("Block alert skipped due to active cooldown.")
+        source_key = error.source or None
+        if not self._storage.can_send_block_alert(
+            self._config.block_alert_cooldown_seconds,
+            source=source_key,
+        ):
+            logger.info("Block alert skipped due to active cooldown (source=%s).", error.source)
             return
 
         alert = format_block_alert_message(
@@ -207,7 +262,8 @@ class WorkanaMonitor:
             status_code=error.status_code,
             reason=error.reason,
             backoff_seconds=backoff_seconds,
+            source=error.source,
         )
         if self._notifier.send_html(alert):
-            self._storage.record_block_alert()
-            logger.info("Sent block notification alert to Telegram.")
+            self._storage.record_block_alert(source=source_key)
+            logger.info("Sent block notification alert to Telegram (source=%s).", error.source)

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from .config import MonitorConfig, load_config
 from .fetcher import WorkanaFetcher
 from .monitor import WorkanaMonitor
+from .sources import display_source_name
 from .storage import JobStorage
 from .telegram import TelegramNotifier
 
@@ -40,9 +41,11 @@ def _compute_sleep_seconds(config: MonitorConfig, backoff_seconds: int) -> float
 
 def _run_test_telegram(config: MonitorConfig) -> int:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    active_sources = sorted({display_source_name(s.source) for s in config.searches})
     message = (
-        "✅ <b>Workana Monitor: prueba de Telegram exitosa</b>\n"
+        "✅ <b>Job Monitor: prueba de Telegram exitosa</b>\n"
         f"Conexión verificada el <code>{now_str}</code>.\n"
+        f"Fuentes activas: <b>{', '.join(active_sources)}</b>\n"
         f"Búsquedas activas configuradas: <b>{len(config.searches)}</b>."
     )
     with TelegramNotifier(config.telegram) as notifier:
@@ -107,8 +110,10 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _handle_signal)
 
+    active_sources = sorted({s.source for s in config.searches})
     logger.info(
-        "Starting Workana Monitor (searches=%d, poll=%ds ±%ds, db=%s, dry_run=%s)",
+        "Starting Job Monitor (sources=%s, searches=%d, poll=%ds ±%ds, db=%s, dry_run=%s)",
+        ",".join(active_sources),
         len(config.searches),
         config.poll_interval_seconds,
         config.poll_jitter_seconds,

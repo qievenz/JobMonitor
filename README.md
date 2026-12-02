@@ -1,11 +1,21 @@
-# Workana Job Monitor (Python + Telegram + Docker)
+# Job Monitor Multi-Fuente (Python + Telegram + Docker)
 
-Monitor liviano en Python 3.12+ de **solo lectura pública** que revisa periódicamente búsquedas de Workana y envía alertas instantáneas por Telegram cuando aparecen proyectos nuevos que cumplen tus filtros.
+Monitor liviano en Python 3.12+ de **solo lectura pública** que revisa periódicamente múltiples plataformas remotas y freelance, enviando alertas instantáneas por Telegram cuando aparecen ofertas nuevas que cumplen tus filtros.
 
+### Fuentes soportadas (100% públicas, sin login)
+- **Workana** (`source: workana`): parseo determinístico del componente público `<search :results-initials>`.
+- **Himalayas** (`source: himalayas`): API JSON pública (`/jobs/api`, `/jobs/api/search`) y RSS (`/jobs/rss`).
+- **Remote OK** (`source: remoteok`): API JSON pública (`/api`).
+- **We Work Remotely** (`source: weworkremotely`): feeds RSS XML públicos por categoría.
+- **Get on Board** (`source: getonboard`): API JSON v0 pública (`/api/v0/search/jobs`, `/api/v0/categories/programming/jobs`).
+
+> **Nota sobre Hiring.cafe:** su endpoint interno `/api/search-jobs` devuelve `401 Unauthorized` sin sesión autenticada y no ofrece RSS/API pública, por lo que queda fuera de este monitor de solo lectura pública.
+
+### Principios de operación
 - **Sin login ni automatización de postulaciones.**
-- **Sin evasión anti-bot:** ante `403`, `429` o challenge/Turnstile registra el evento, envía una única alerta a Telegram (con cooldown) y aplica backoff exponencial.
-- **Sin LLMs:** parseo 100% determinístico del componente público `<search :results-initials>` de Workana con `httpx` + `beautifulsoup4`.
-- **Persistencia SQLite** (`/data/monitor.db`) con deduplicación entre búsquedas y *seed* inicial (`seed_on_first_run: true`) para no spamear al primer arranque.
+- **Sin evasión anti-bot:** ante `403`, `429` o challenge/Turnstile registra el evento, envía una única alerta a Telegram (con cooldown por fuente) y aplica backoff exponencial.
+- **Sin LLMs:** parseo 100% determinístico con `httpx`, `beautifulsoup4` y `xml.etree.ElementTree`.
+- **Persistencia SQLite** (`/data/monitor.db`) con deduplicación entre búsquedas y *seed* inicial **por fuente** (`seed_on_first_run: true`): al agregar fuentes nuevas a una base ya existente, solo se indexa su línea base sin spamear Telegram.
 
 ---
 
@@ -32,14 +42,17 @@ Monitor liviano en Python 3.12+ de **solo lectura pública** que revisa periódi
 
 Edita `config.yaml` según tu perfil:
 
-- **`searches`**: agrega una o más URLs públicas de búsqueda de Workana (copiadas directamente desde los filtros web de `workana.com/jobs`). Puedes activar/desactivar cada búsqueda con `enabled: true|false` o sobrescribir `filters:` por búsqueda.
+- **`searches`**: agrega una o más fuentes públicas (`source: workana | himalayas | remoteok | weworkremotely | getonboard`; si se omite, se infiere automáticamente del dominio de la URL). Puedes activar/desactivar cada búsqueda con `enabled: true|false` o sobrescribir `filters:` por búsqueda.
   - También puedes definir URLs rápidas vía variable de entorno `WORKANA_SEARCH_URLS` (separadas por coma).
 - **`filters`**:
-  - `max_bids`: descarta proyectos que superen esta cantidad de propuestas actuales (ej. `10`). Usa `null` para no limitar.
-  - `include_keywords`: destaca y etiqueta proyectos con coincidencias fuertes (`🔥 Match fuerte`) usando matching inteligente por límites de palabra (`c#`, `.net`, `python`, `api`, etc.).
-  - `require_include_match`: si lo pasas a `true`, solo alertará proyectos que coincidan con al menos una keyword de `include_keywords`.
+  - `max_bids`: descarta proyectos que superen esta cantidad de propuestas actuales (solo aplica a fuentes con `bids_count`, como Workana). Usa `null` para no limitar.
+  - `include_keywords`: destaca y etiqueta ofertas con coincidencias fuertes (`🔥 Match fuerte`) usando matching inteligente por límites de palabra (`c#`, `.net`, `dotnet`, `kafka`, `playwright`, `esp32`, etc.).
+  - `require_include_match`: si lo pasas a `true`, solo alertará ofertas que coincidan con al menos una keyword de `include_keywords` (recomendado en boards globales como Remote OK, Himalayas, WWR y Get on Board).
   - `exclude_keywords`: descarta ruido (`wordpress`, `shopify`, `1xbet`, `apuestas`, etc.).
-  - `require_verified_payment`: si es `true`, exige método de pago verificado del cliente.
+  - `require_verified_payment`: si es `true`, exige método de pago verificado del cliente (aplica solo a Workana).
+  - `require_remote`: si es `true`, descarta ofertas presenciales/no remotas (ej. en Get on Board).
+  - `allowed_locations`: lista blanca de regiones permitidas cuando una oferta declara restricciones geográficas (ej. `worldwide`, `anywhere`, `latam`, `latin america`, `south america`, `americas`, `argentina`). Las ofertas sin restricción geográfica siempre pasan; las restringidas a `US Only`, `United Kingdom`, `Europe Only`, etc. se descartan automáticamente.
+  - `exclude_locations`: lista negra alternativa de regiones a descartar cuando no se usa `allowed_locations`.
 - **`monitor`**:
   - `poll_interval_seconds`: intervalo base de consulta (recomendado `>= 300`).
   - `poll_jitter_seconds`: variación aleatoria `±N` segundos para evitar patrones fijos.

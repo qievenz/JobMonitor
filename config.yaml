@@ -1,4 +1,4 @@
-# Configuración del monitor público de Workana -> Telegram
+# Configuración del Job Monitor multi-fuente (solo lectura pública) -> Telegram
 
 monitor:
   db_path: /data/monitor.db
@@ -15,30 +15,101 @@ monitor:
   accept_language: "es-ES,es;q=0.9,en;q=0.8"
   log_level: INFO
 
-# Múltiples URLs públicas de búsqueda de Workana (solo lectura, sin login).
-# También puedes sobrescribirlas con la variable de entorno WORKANA_SEARCH_URLS.
+# Perfiles reutilizables mediante anchors YAML para filtros de boards remotos internacionales
+x-remote-board-filters: &remote_board_filters
+  max_bids: null
+  require_verified_payment: false
+  require_include_match: true
+  require_remote: true
+  include_keywords:
+    - "c#"
+    - ".net"
+    - "dotnet"
+    - "asp.net"
+    - "kafka"
+    - "playwright"
+    - "scraping"
+    - "esp32"
+  allowed_locations:
+    - "worldwide"
+    - "anywhere"
+    - "global"
+    - "remote"
+    - "latam"
+    - "latin america"
+    - "south america"
+    - "americas"
+    - "argentina"
+
+# Fuentes públicas configuradas (Workana + Himalayas + Remote OK + We Work Remotely + Get on Board)
+# También puedes sobrescribir búsquedas rápidas de Workana con WORKANA_SEARCH_URLS.
 searches:
-  - name: "IT Pago Verificado + Pocas Pujas (1d)"
+  # --- Workana (freelance / proyectos cortos) ---
+  - name: "Workana: IT Pago Verificado + Pocas Pujas (1d)"
+    source: workana
     url: "https://www.workana.com/jobs?category=it-programming&client_history=1&has_few_bids=1&language=en%2Ces&publication=1d"
     enabled: true
 
-  - name: "Skills Core (.NET / Python / React / Android)"
+  - name: "Workana: Skills Core (.NET / Python / React / Android)"
+    source: workana
     url: "https://www.workana.com/jobs?skills=c-1%2Cpython%2Cnet%2Creact-js%2Cnet-core%2Candroid&language=en%2Ces&publication=1d"
     enabled: true
-    # Opcional: puedes definir filtros específicos por búsqueda aquí:
-    # filters:
-    #   max_bids: 15
-    #   require_verified_payment: false
 
-# Filtros globales locales aplicados sobre cada proyecto parseado
+  # --- Himalayas (API JSON pública) ---
+  - name: "Himalayas: .NET"
+    source: himalayas
+    url: "https://himalayas.app/jobs/api/search?q=.net"
+    enabled: true
+    filters: *remote_board_filters
+
+  - name: "Himalayas: C#"
+    source: himalayas
+    url: "https://himalayas.app/jobs/api/search?q=csharp"
+    enabled: true
+    filters: *remote_board_filters
+
+  # --- Remote OK (API JSON pública) ---
+  - name: "Remote OK: Feed Global"
+    source: remoteok
+    url: "https://remoteok.com/api"
+    enabled: true
+    filters: *remote_board_filters
+
+  # --- We Work Remotely (RSS público) ---
+  - name: "We Work Remotely: Back-End"
+    source: weworkremotely
+    url: "https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss"
+    enabled: true
+    filters: *remote_board_filters
+
+  - name: "We Work Remotely: Full-Stack"
+    source: weworkremotely
+    url: "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss"
+    enabled: true
+    filters: *remote_board_filters
+
+  # --- Get on Board (API v0 pública LATAM) ---
+  - name: "Get on Board: .NET"
+    source: getonboard
+    url: 'https://www.getonbrd.com/api/v0/search/jobs?query=.net&per_page=25&page=1&expand=["company","tags"]'
+    enabled: true
+    filters: *remote_board_filters
+
+  - name: "Get on Board: Programming"
+    source: getonboard
+    url: 'https://www.getonbrd.com/api/v0/categories/programming/jobs?per_page=25&page=1&expand=["company","tags"]'
+    enabled: true
+    filters: *remote_board_filters
+
+# Filtros globales locales (usados por Workana y como base para el resto)
 filters:
-  # Máximo de propuestas actuales para alertar (null para desactivar)
+  # Máximo de propuestas actuales para alertar (solo aplica a fuentes con bids_count, ej. Workana)
   max_bids: 10
 
-  # Si es true, solo alerta proyectos de clientes con método de pago verificado
+  # Si es true, solo alerta proyectos de clientes con método de pago verificado (solo Workana)
   require_verified_payment: false
 
-  # Si es true, descarta proyectos que no coincidan con ninguna include_keyword
+  # Si es true, descarta ofertas que no coincidan con ninguna include_keyword
   require_include_match: false
 
   # Etiqueta y destaca coincidencias fuertes en la alerta de Telegram

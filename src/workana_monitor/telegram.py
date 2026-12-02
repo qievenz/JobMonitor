@@ -9,6 +9,7 @@ import httpx
 
 from .config import TelegramConfig
 from .models import Job
+from .sources import display_source_name
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +37,21 @@ def format_job_message(
     safe_title = html.escape(job.title, quote=True)
     safe_url = html.escape(job.url, quote=True)
     safe_budget = html.escape(job.budget or "No especificado", quote=True)
+    source_name = html.escape(display_source_name(job.source), quote=True)
+    is_workana = job.source == "workana"
 
-    header = "🔥 <b>Match fuerte en Workana</b>" if matched_keywords else "🆕 <b>Nuevo proyecto en Workana</b>"
+    if is_workana:
+        header = (
+            "🔥 <b>Match fuerte en Workana</b>"
+            if matched_keywords
+            else "🆕 <b>Nuevo proyecto en Workana</b>"
+        )
+    else:
+        header = (
+            f"🔥 <b>Match fuerte en {source_name}</b>"
+            if matched_keywords
+            else f"🆕 <b>Nueva oferta en {source_name}</b>"
+        )
     if job.is_urgent:
         header += " ⚡ <i>Urgente</i>"
 
@@ -47,25 +61,53 @@ def format_job_message(
         "",
     ]
 
-    budget_suffix = " (Por hora)" if job.is_hourly else ""
-    lines.append(f"💰 <b>Presupuesto:</b> {safe_budget}{budget_suffix}")
+    if is_workana:
+        budget_suffix = " (Por hora)" if job.is_hourly else ""
+        lines.append(f"💰 <b>Presupuesto:</b> {safe_budget}{budget_suffix}")
 
-    if job.bids_count is not None:
-        bids_label = str(job.bids_count)
-    elif job.bids_raw:
-        bids_label = html.escape(job.bids_raw, quote=True)
+        if job.bids_count is not None:
+            bids_label = str(job.bids_count)
+        elif job.bids_raw:
+            bids_label = html.escape(job.bids_raw, quote=True)
+        else:
+            bids_label = "No informado"
+        lines.append(f"📨 <b>Propuestas:</b> {bids_label}")
+
+        status_parts: list[str] = [
+            "✅ Pago verificado" if job.has_verified_payment else "⚠️ Pago no verificado"
+        ]
+        if job.language:
+            status_parts.append(f"🌐 {html.escape(job.language, quote=True)}")
+        if job.country:
+            status_parts.append(f"📍 {html.escape(job.country, quote=True)}")
+        lines.append(" | ".join(status_parts))
     else:
-        bids_label = "No informado"
-    lines.append(f"📨 <b>Propuestas:</b> {bids_label}")
+        if job.company:
+            lines.append(f"🏢 <b>Empresa:</b> {html.escape(job.company, quote=True)}")
+        if job.budget and job.budget != "No especificado":
+            budget_suffix = " (Por hora)" if job.is_hourly else ""
+            lines.append(f"💰 <b>Salario:</b> {safe_budget}{budget_suffix}")
+        if job.employment_type:
+            lines.append(
+                f"💼 <b>Modalidad:</b> {html.escape(job.employment_type, quote=True)}"
+            )
+        if job.bids_raw:
+            lines.append(
+                f"📨 <b>Actividad:</b> {html.escape(job.bids_raw, quote=True)}"
+            )
 
-    status_parts: list[str] = [
-        "✅ Pago verificado" if job.has_verified_payment else "⚠️ Pago no verificado"
-    ]
-    if job.language:
-        status_parts.append(f"🌐 {html.escape(job.language, quote=True)}")
-    if job.country:
-        status_parts.append(f"📍 {html.escape(job.country, quote=True)}")
-    lines.append(" | ".join(status_parts))
+        status_parts = []
+        location_label = (
+            ", ".join(job.location_restrictions[:3])
+            if job.location_restrictions
+            else (job.country or ("Worldwide" if job.is_remote else ""))
+        )
+        if location_label:
+            status_parts.append(f"📍 {html.escape(location_label, quote=True)}")
+        if job.language:
+            status_parts.append(f"🌐 {html.escape(job.language, quote=True)}")
+        if status_parts:
+            lines.append(" | ".join(status_parts))
 
     if job.skills:
         skills_text = html.escape(", ".join(job.skills[:12]), quote=True)
@@ -84,6 +126,8 @@ def format_job_message(
         lines.append(f"📝 {summary}")
 
     footer_parts: list[str] = []
+    if not is_workana:
+        footer_parts.append(f"Fuente: {source_name}")
     if job.search_name:
         footer_parts.append(f"Búsqueda: {html.escape(job.search_name, quote=True)}")
     if job.posted_date:
@@ -95,12 +139,29 @@ def format_job_message(
     return "\n".join(lines)
 
 
-def format_seed_message(indexed_count: int, searches_count: int) -> str:
+def format_seed_message(
+    indexed_count: int,
+    searches_count: int,
+    sources: tuple[str, ...] = (),
+) -> str:
+    if not sources or sources == ("workana",):
+        return (
+            "🟢 <b>Workana Monitor iniciado</b>\n"
+            f"Se indexaron <b>{indexed_count}</b> proyectos base "
+            f"de <b>{searches_count}</b> búsqueda(s) sin enviar alertas masivas.\n"
+            "A partir de ahora recibirás alertas instantáneas solo de proyectos nuevos."
+        )
+
+    source_labels = html.escape(
+        ", ".join(display_source_name(src) for src in sources),
+        quote=True,
+    )
     return (
-        "🟢 <b>Workana Monitor iniciado</b>\n"
-        f"Se indexaron <b>{indexed_count}</b> proyectos base "
+        "🟢 <b>Job Monitor iniciado</b>\n"
+        f"Fuentes inicializadas: <b>{source_labels}</b>\n"
+        f"Se indexaron <b>{indexed_count}</b> ofertas base "
         f"de <b>{searches_count}</b> búsqueda(s) sin enviar alertas masivas.\n"
-        "A partir de ahora recibirás alertas instantáneas solo de proyectos nuevos."
+        "A partir de ahora recibirás alertas instantáneas solo de ofertas nuevas."
     )
 
 
@@ -110,12 +171,19 @@ def format_block_alert_message(
     status_code: int | None,
     reason: str,
     backoff_seconds: int,
+    source: str = "",
 ) -> str:
     safe_url = html.escape(url, quote=True)
     safe_reason = html.escape(reason, quote=True)
     status_str = str(status_code) if status_code is not None else "N/A"
+    title_source = (
+        f"{html.escape(display_source_name(source), quote=True)} — "
+        if source and source != "workana"
+        else ""
+    )
+    header_prefix = "Job Monitor" if title_source else "Workana Monitor"
     return (
-        "⚠️ <b>Workana Monitor: acceso bloqueado / limitado</b>\n"
+        f"⚠️ <b>{header_prefix}: {title_source}acceso bloqueado / limitado</b>\n"
         f"• <b>Estado HTTP:</b> {status_str}\n"
         f"• <b>Motivo:</b> {safe_reason}\n"
         f"• <b>URL:</b> <code>{safe_url}</code>\n"
