@@ -27,27 +27,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-
-  periphery:
-    image: ghcr.io/moghtech/komodo-periphery:2
-    container_name: komodo-periphery
-    labels:
-      komodo.skip: ""
-    init: true
-    restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /proc:/proc
-      - periphery-keys:/config/keys
-      # Debe ser exactamente la misma ruta dentro y fuera del contenedor
-      - /etc/komodo:/etc/komodo
-    environment:
-      # Usa ws://IP_CORE:9120 en LAN o wss://tu-dominio si usas HTTPS/proxy
-      - PERIPHERY_CORE_ADDRESS=ws://192.168.0.102:9120
-      - PERIPHERY_CORE_PUBLIC_KEY=MCowBQYDK2VuAyEAWXAglABJfh2PYPKZyx9FoBG0mB3wDLicrclnCdWnPl4=
-      - PERIPHERY_CONNECT_AS=lxc-512mb
-      - PERIPHERY_ROOT_DIRECTORY=/etc/komodo
-      - TZ=America/Argentina/Buenos_Aires
-
+        
 volumes:
   periphery-keys:
