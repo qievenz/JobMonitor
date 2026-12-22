@@ -15,7 +15,34 @@ monitor:
   accept_language: "es-ES,es;q=0.9,en;q=0.8"
   log_level: INFO
 
-# Perfiles reutilizables mediante anchors YAML para filtros de boards remotos internacionales
+# Perfiles reutilizables mediante anchors YAML para filtros de Workana y boards remotos internacionales
+x-workana-filters: &workana_filters
+  max_bids: 10
+  require_verified_payment: true
+  require_include_match: true
+  min_budget_usd: 1000
+  min_client_rating: 4.0
+  include_keywords:
+    - "c#"
+    - ".net"
+    - "dotnet"
+    - "asp.net"
+    - "kafka"
+    - "redis"
+    - "sql server"
+    - "postgresql"
+    - "docker"
+    - "playwright"
+    - "scraping"
+    - "esp32"
+  exclude_keywords:
+    - "wordpress"
+    - "shopify"
+    - "1xbet"
+    - "apuestas"
+    - "next.js"
+    - "nextjs"
+
 x-remote-board-filters: &remote_board_filters
   max_bids: null
   require_verified_payment: false
@@ -27,6 +54,8 @@ x-remote-board-filters: &remote_board_filters
     - "dotnet"
     - "asp.net"
     - "kafka"
+    - "redis"
+    - "sql server"
     - "playwright"
     - "scraping"
     - "esp32"
@@ -44,16 +73,18 @@ x-remote-board-filters: &remote_board_filters
 # Fuentes públicas configuradas (Workana + Himalayas + Remote OK + We Work Remotely + Get on Board)
 # También puedes sobrescribir búsquedas rápidas de Workana con WORKANA_SEARCH_URLS.
 searches:
-  # --- Workana (freelance / proyectos cortos) ---
+  # --- Workana (freelance / filtro estricto: pago verificado + USD >= 1000 + stack core) ---
   - name: "Workana: IT Pago Verificado + Pocas Pujas (1d)"
     source: workana
     url: "https://www.workana.com/jobs?category=it-programming&client_history=1&has_few_bids=1&language=en%2Ces&publication=1d"
     enabled: true
+    filters: *workana_filters
 
-  - name: "Workana: Skills Core (.NET / Python / React / Android)"
+  - name: "Workana: Skills Core (.NET / C# / Python)"
     source: workana
-    url: "https://www.workana.com/jobs?skills=c-1%2Cpython%2Cnet%2Creact-js%2Cnet-core%2Candroid&language=en%2Ces&publication=1d"
+    url: "https://www.workana.com/jobs?skills=c-1%2Cnet%2Cnet-core%2Cpython&language=en%2Ces&publication=1d"
     enabled: true
+    filters: *workana_filters
 
   # --- Himalayas (API JSON pública) ---
   - name: "Himalayas: .NET"

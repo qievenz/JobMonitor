@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from workana_monitor.config import FilterConfig
-from workana_monitor.filters import evaluate_job
+from workana_monitor.filters import evaluate_job, parse_budget_usd_range
 from workana_monitor.models import Job
 from workana_monitor.parser import parse_workana_jobs_html
 
@@ -119,3 +119,74 @@ def test_require_verified_payment_and_require_include_match() -> None:
     res = evaluate_job(good, filters)
     assert res.accepted is True
     assert res.matched_include_keywords == ("python",)
+
+
+def test_parse_budget_usd_range_formats() -> None:
+    assert parse_budget_usd_range("USD 1.000 - 3.000") == (1000.0, 3000.0)
+    assert parse_budget_usd_range("USD 500 - 1.000") == (500.0, 1000.0)
+    assert parse_budget_usd_range("USD 250 - 500") == (250.0, 500.0)
+    assert parse_budget_usd_range("Más de USD 3.000") == (3000.0, None)
+    assert parse_budget_usd_range("Menos de USD 50") == (0.0, 50.0)
+    assert parse_budget_usd_range("USD 1,500 - 2,500") == (1500.0, 2500.0)
+    assert parse_budget_usd_range("No especificado") == (None, None)
+
+
+def test_workana_min_budget_and_client_rating_filters() -> None:
+    filters = FilterConfig(
+        max_bids=10,
+        require_verified_payment=True,
+        min_budget_usd=1000,
+        min_client_rating=4.0,
+        include_keywords=("c#", ".net", "postgresql"),
+        require_include_match=True,
+        exclude_keywords=("next.js", "nextjs"),
+    )
+
+    low_budget = _make_job(
+        title="Backend .NET",
+        skills=(".NET", "PostgreSQL"),
+        budget="USD 250 - 500",
+        client_rating=4.5,
+    )
+    assert evaluate_job(low_budget, filters).reject_reason == "budget_below_min:500<1000"
+
+    low_rating = _make_job(
+        title="Backend .NET",
+        skills=(".NET", "PostgreSQL"),
+        budget="USD 1.000 - 3.000",
+        client_rating=3.2,
+    )
+    assert evaluate_job(low_rating, filters).reject_reason == "client_rating_below_min:3.20<4.00"
+
+    nextjs_job = _make_job(
+        title="Desarrollador Fullstack con IA (React, Next.js, Node.js)",
+        skills=("React", "Node.js", "PostgreSQL"),
+        budget="USD 1.000 - 3.000",
+        client_rating=5.0,
+    )
+    assert evaluate_job(nextjs_job, filters).reject_reason == "exclude_keyword:next.js"
+
+    hourly_job = _make_job(
+        title="Backend .NET",
+        skills=(".NET", "PostgreSQL"),
+        budget="USD 35 - 50 / hora",
+        is_hourly=True,
+        client_rating=4.8,
+    )
+    assert evaluate_job(hourly_job, filters).accepted is True
+
+    more_than_3k = _make_job(
+        title="Arquitectura C#/.NET",
+        skills=("C#", ".NET", "PostgreSQL"),
+        budget="Más de USD 3.000",
+        client_rating=4.7,
+    )
+    assert evaluate_job(more_than_3k, filters).accepted is True
+
+    no_rating = _make_job(
+        title="Backend .NET",
+        skills=(".NET",),
+        budget="USD 1.000 - 3.000",
+        client_rating=None,
+    )
+    assert evaluate_job(no_rating, filters).accepted is True

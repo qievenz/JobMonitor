@@ -29,6 +29,17 @@ def test_default_project_config_yaml_is_valid() -> None:
     assert "latam" in himalayas_filters.allowed_locations
     assert "argentina" in himalayas_filters.allowed_locations
 
+    workana_searches = [s for s in cfg.searches if s.source == "workana"]
+    assert len(workana_searches) == 2
+    for ws in workana_searches:
+        wf = cfg.effective_filters(ws)
+        assert wf.require_verified_payment is True
+        assert wf.require_include_match is True
+        assert wf.min_budget_usd == 1000
+        assert wf.min_client_rating == 4.0
+        assert "next.js" in wf.exclude_keywords
+        assert "nextjs" in wf.exclude_keywords
+
 
 def test_cli_flags_parse() -> None:
     parser = build_parser()

@@ -256,6 +256,23 @@ def detect_language(title: str, description: str, explicit_lang: str | None = No
     return ""
 
 
+def _parse_client_rating(raw_rating: Any) -> float | None:
+    value: Any = raw_rating.get("value") if isinstance(raw_rating, dict) else raw_rating
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+        return parsed if parsed > 0 else None
+    text = _clean_text(str(value)).replace(",", ".")
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
 def _parse_vue_results(payload: dict[str, Any], search_name: str) -> list[Job]:
     raw_results = payload.get("results")
     if not isinstance(raw_results, list):
@@ -304,6 +321,7 @@ def _parse_vue_results(payload: dict[str, Any], search_name: str) -> list[Job]:
                 country=country,
                 language=language,
                 author_name=_clean_text(str(item.get("authorName") or "")),
+                client_rating=_parse_client_rating(item.get("rating")),
                 is_urgent=bool(item.get("isUrgent", False)),
                 is_featured=bool(item.get("isSearchFeatured", False)),
                 search_name=search_name,

@@ -30,6 +30,49 @@ def _matches_location_rule(pattern: str, location: str) -> bool:
     return _matches_keyword(pat, loc, allow_substring=False)
 
 
+_NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _parse_number_token(token: str) -> float | None:
+    if "." in token and "," in token:
+        if token.rfind(".") > token.rfind(","):
+            normalized = token.replace(",", "")
+        else:
+            normalized = token.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", token):
+        normalized = token.replace(".", "")
+    elif re.fullmatch(r"\d{1,3}(?:,\d{3})+", token):
+        normalized = token.replace(",", "")
+    else:
+        normalized = token.replace(",", ".")
+    try:
+        return float(normalized)
+    except ValueError:
+        return None
+
+
+def parse_budget_usd_range(budget: str) -> tuple[float | None, float | None]:
+    text = (budget or "").strip()
+    if not text or not re.search(r"(?:usd|us\$|\$)", text, re.IGNORECASE):
+        return (None, None)
+    numbers = [
+        value
+        for tok in _NUMBER_TOKEN_RE.findall(text)
+        if (value := _parse_number_token(tok)) is not None
+    ]
+    if not numbers:
+        return (None, None)
+    lower = text.lower()
+    if len(numbers) == 1:
+        val = numbers[0]
+        if any(marker in lower for marker in ("menos de", "less than", "hasta", "up to")):
+            return (0.0, val)
+        if any(marker in lower for marker in ("más de", "mas de", "more than", "over", "+")):
+            return (val, None)
+        return (val, val)
+    return (numbers[0], numbers[-1])
+
+
 def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
     if (
         filters.require_verified_payment
@@ -37,6 +80,29 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
         and not job.has_verified_payment
     ):
         return FilterResult(accepted=False, reject_reason="unverified_payment")
+
+    if (
+        filters.min_client_rating is not None
+        and job.source == "workana"
+        and job.client_rating is not None
+        and job.client_rating < filters.min_client_rating
+    ):
+        return FilterResult(
+            accepted=False,
+            reject_reason=f"client_rating_below_min:{job.client_rating:.2f}<{filters.min_client_rating:.2f}",
+        )
+
+    if (
+        filters.min_budget_usd is not None
+        and job.source == "workana"
+        and not job.is_hourly
+    ):
+        _, max_usd = parse_budget_usd_range(job.budget)
+        if max_usd is not None and max_usd < filters.min_budget_usd:
+            return FilterResult(
+                accepted=False,
+                reject_reason=f"budget_below_min:{int(max_usd)}<{filters.min_budget_usd}",
+            )
 
     if filters.require_remote and not job.is_remote:
         return FilterResult(accepted=False, reject_reason="not_remote")

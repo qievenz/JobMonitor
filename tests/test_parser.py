@@ -30,6 +30,7 @@ def test_parse_real_workana_skills_fixture() -> None:
     assert first.budget == "USD 1.000 - 3.000"
     assert first.bids_count == 124
     assert first.has_verified_payment is True
+    assert first.client_rating == 4.5
     assert first.is_hourly is False
     assert "Python" in first.skills
     assert "API" in first.skills
@@ -45,6 +46,7 @@ def test_parse_real_workana_skills_fixture() -> None:
     assert low_bid_job.bids_count == 4
     assert low_bid_job.budget == "USD 50 - 100"
     assert low_bid_job.has_verified_payment is False
+    assert low_bid_job.client_rating is None
     assert "Python" in low_bid_job.skills
     assert low_bid_job.language == "ES"
 

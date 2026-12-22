@@ -76,6 +76,8 @@ def format_job_message(
         status_parts: list[str] = [
             "✅ Pago verificado" if job.has_verified_payment else "⚠️ Pago no verificado"
         ]
+        if job.client_rating is not None:
+            status_parts.append(f"⭐ {job.client_rating:.2f}")
         if job.language:
             status_parts.append(f"🌐 {html.escape(job.language, quote=True)}")
         if job.country:
@@ -135,6 +137,10 @@ def format_job_message(
     if footer_parts:
         lines.append("")
         lines.append(f"<i>{' · '.join(footer_parts)}</i>")
+    if is_workana:
+        lines.append(
+            "<i>Verificar antes de ofertar: proyectos publicados vs pagos del cliente y fit exacto con tu stack real.</i>"
+        )
 
     return "\n".join(lines)
 

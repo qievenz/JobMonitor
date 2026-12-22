@@ -20,6 +20,8 @@ class FilterConfig:
     require_remote: bool = False
     allowed_locations: tuple[str, ...] = ()
     exclude_locations: tuple[str, ...] = ()
+    min_budget_usd: int | None = None
+    min_client_rating: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +126,10 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
         if "exclude_locations" in data
         else default.exclude_locations
     )
+    min_budget_raw = data.get("min_budget_usd", default.min_budget_usd)
+    min_budget_usd = int(min_budget_raw) if min_budget_raw is not None else None
+    min_rating_raw = data.get("min_client_rating", default.min_client_rating)
+    min_client_rating = float(min_rating_raw) if min_rating_raw is not None else None
     return FilterConfig(
         max_bids=max_bids,
         include_keywords=include_keywords,
@@ -133,6 +139,8 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
         require_remote=require_remote,
         allowed_locations=allowed_locations,
         exclude_locations=exclude_locations,
+        min_budget_usd=min_budget_usd,
+        min_client_rating=min_client_rating,
     )
 
 

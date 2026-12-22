@@ -19,6 +19,7 @@ class Job:
     country: str
     language: str
     author_name: str = ""
+    client_rating: float | None = None
     is_urgent: bool = False
     is_featured: bool = False
     search_name: str = ""

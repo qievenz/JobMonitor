@@ -29,6 +29,7 @@ def test_format_job_message_escapes_html_and_truncates_description() -> None:
         posted_date="Hace 12 minutos",
         country="España",
         language="ES",
+        client_rating=4.5,
         search_name="Skills Core",
     )
 
@@ -46,6 +47,8 @@ def test_format_job_message_escapes_html_and_truncates_description() -> None:
     assert "USD 1.000 - 3.000" in msg
     assert "Propuestas:</b> 3" in msg
     assert "Pago verificado" in msg
+    assert "4.50" in msg
+    assert "Verificar antes de ofertar" in msg
     assert "ES" in msg
     assert "c#, .net, docker" in msg
 
