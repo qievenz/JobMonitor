@@ -428,6 +428,114 @@ def test_format_non_workana_job_message() -> None:
     assert "Propuestas:" not in msg
 
 
+def test_getonboard_remote_local_expands_and_filters_country_tenants() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    from workana_monitor.sources.getonboard import ensure_getonboard_expand_params
+
+    raw_url = 'https://www.getonbrd.com/api/v0/search/jobs?query=.net&per_page=25&page=1&expand=["company","tags"]'
+    expanded_url = ensure_getonboard_expand_params(raw_url)
+    expand_val = json.loads(parse_qs(urlparse(expanded_url).query)["expand"][0])
+    assert set(expand_val) >= {
+        "company",
+        "tags",
+        "location_tenants",
+        "location_regions",
+        "location_cities",
+    }
+
+    payload = json.dumps(
+        {
+            "data": [
+                {
+                    "id": "desarrollador-a-java-quarkus-agilesoft-spa-remote",
+                    "type": "job",
+                    "attributes": {
+                        "title": "Desarrollador/a Java Quarkus",
+                        "description": "<p>Apache Kafka, Docker, SQL.</p>",
+                        "benefits": "<ul><li>Modalidad: Remota</li><li>Seguro Yunén (REPÚBLICA DOMINICANA)</li></ul>",
+                        "remote": True,
+                        "remote_modality": "remote_local",
+                        "remote_zone": None,
+                        "countries": ["Remote"],
+                        "location_regions": {"data": []},
+                        "location_tenants": {
+                            "data": [
+                                {
+                                    "id": "dominican_republic",
+                                    "type": "country",
+                                    "attributes": {"name": "Dominican Republic"},
+                                }
+                            ]
+                        },
+                        "location_cities": {"data": []},
+                    },
+                },
+                {
+                    "id": "unexpanded-local-remote",
+                    "type": "job",
+                    "attributes": {
+                        "title": "Senior .NET Kafka",
+                        "description": "<p>C# .NET Kafka.</p>",
+                        "remote": True,
+                        "remote_modality": "remote_local",
+                        "remote_zone": None,
+                        "countries": ["Remote"],
+                        "location_regions": {"data": []},
+                        "location_tenants": {"data": [{"id": 114, "type": "location_tenant"}]},
+                        "location_cities": {"data": []},
+                    },
+                },
+                {
+                    "id": "niuro-sudamerica-net",
+                    "type": "job",
+                    "attributes": {
+                        "title": "Lead .NET Backend Engineer",
+                        "description": "<p>C# .NET Kafka.</p>",
+                        "remote": True,
+                        "remote_modality": "remote_local",
+                        "remote_zone": None,
+                        "countries": ["Remote"],
+                        "location_regions": {
+                            "data": [
+                                {"id": "central_america", "type": "region", "attributes": {"name": "Centroamérica"}},
+                                {"id": "south_america", "type": "region", "attributes": {"name": "Sudamérica"}},
+                            ]
+                        },
+                        "location_tenants": {
+                            "data": [
+                                {"id": "mexico", "type": "country", "attributes": {"name": "Mexico"}}
+                            ]
+                        },
+                        "location_cities": {"data": []},
+                    },
+                },
+            ]
+        }
+    )
+
+    jobs = parse_source_payload("getonboard", payload, search_name="GoB")
+    assert len(jobs) == 3
+    j_dr, j_unexp, j_niuro = jobs
+
+    assert j_dr.location_restrictions == ("Dominican Republic",)
+    assert "REPÚBLICA DOMINICANA" in j_dr.description
+    assert j_unexp.location_restrictions == ("Local Remote (restricted)",)
+    assert j_niuro.location_restrictions == ("Centroamérica", "Sudamérica", "Mexico")
+
+    filters = FilterConfig(
+        max_bids=None,
+        require_include_match=True,
+        require_remote=True,
+        check_remote_limits=True,
+        include_keywords=("kafka", ".net"),
+        allowed_locations=("worldwide", "anywhere", "global", "latam", "latin america", "south america", "argentina"),
+    )
+    assert evaluate_job(j_dr, filters).reject_reason == "location_restricted:Dominican Republic"
+    assert evaluate_job(j_unexp, filters).reject_reason == "location_restricted:Local Remote (restricted)"
+    assert evaluate_job(j_niuro, filters).accepted is True
+
+
 def test_incremental_per_source_seeding_on_existing_db(tmp_path: Path) -> None:
     """When a legacy Workana DB adds new sources, only new sources seed without spamming Telegram."""
     db_path = tmp_path / "monitor.db"

@@ -12,6 +12,7 @@ from .fetcher import WorkanaFetcher, compute_backoff_seconds
 from .filters import evaluate_job
 from .models import FetchBlockedError, FetchNetworkError, ParseError
 from .sources import accept_header_for_source, parse_source_payload
+from .sources.getonboard import ensure_getonboard_expand_params
 from .sources.linkedin import (
     build_linkedin_job_detail_url,
     enrich_linkedin_job,
@@ -106,8 +107,13 @@ class WorkanaMonitor:
             is_seed_search = search.source in seed_sources
             logger.info("Checking search %r (source=%s)", search.name, search.source)
             try:
+                fetch_url = (
+                    ensure_getonboard_expand_params(search.url)
+                    if search.source == "getonboard"
+                    else search.url
+                )
                 payload = self._fetcher.fetch(
-                    search.url,
+                    fetch_url,
                     accept=accept_header_for_source(search.source),
                     source=search.source,
                 )

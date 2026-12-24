@@ -122,13 +122,13 @@ searches:
   # --- Get on Board (API v0 pública LATAM) ---
   - name: "Get on Board: .NET"
     source: getonboard
-    url: 'https://www.getonbrd.com/api/v0/search/jobs?query=.net&per_page=25&page=1&expand=["company","tags"]'
+    url: 'https://www.getonbrd.com/api/v0/search/jobs?query=.net&per_page=25&page=1&expand=["company","tags","location_tenants","location_regions","location_cities"]'
     enabled: true
     filters: *remote_board_filters
 
   - name: "Get on Board: Programming"
     source: getonboard
-    url: 'https://www.getonbrd.com/api/v0/categories/programming/jobs?per_page=25&page=1&expand=["company","tags"]'
+    url: 'https://www.getonbrd.com/api/v0/categories/programming/jobs?per_page=25&page=1&expand=["company","tags","location_tenants","location_regions","location_cities"]'
     enabled: true
     filters: *remote_board_filters
 

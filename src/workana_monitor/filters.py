@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .config import FilterConfig
@@ -437,12 +438,51 @@ def _matches_keyword(keyword: str, haystack: str, *, allow_substring: bool) -> b
     return _build_boundary_pattern(kw).search(haystack) is not None
 
 
+_LOCATION_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"south america", "sudamerica", "suramerica", "america del sur", "america do sul"}),
+    frozenset({"latin america", "latam", "latinoamerica", "america latina"}),
+    frozenset({"americas", "las americas", "all americas"}),
+    frozenset({"worldwide", "anywhere", "global", "todo el mundo", "cualquier lugar"}),
+    frozenset({"united states", "usa", "estados unidos"}),
+    frozenset({"brazil", "brasil"}),
+    frozenset({"mexico"}),
+    frozenset({"dominican republic", "republica dominicana"}),
+    frozenset({"spain", "espana"}),
+    frozenset({"europe", "europa"}),
+)
+
+
+def _fold_accents(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in normalized if not unicodedata.combining(ch))
+
+
+def _expand_location_aliases(pattern: str) -> tuple[str, ...]:
+    folded = _fold_accents(pattern.strip()).lower()
+    variants = [pattern.strip()]
+    seen = {folded}
+    for group in _LOCATION_ALIAS_GROUPS:
+        if folded in group:
+            for alias in sorted(group):
+                if alias not in seen:
+                    seen.add(alias)
+                    variants.append(alias)
+    return tuple(variants)
+
+
 def _matches_location_rule(pattern: str, location: str) -> bool:
     pat = pattern.strip()
     loc = location.strip()
     if not pat or not loc:
         return False
-    return _matches_keyword(pat, loc, allow_substring=False)
+    folded_loc = _fold_accents(loc)
+    for variant in _expand_location_aliases(pat):
+        if _matches_keyword(variant, loc, allow_substring=False):
+            return True
+        folded_var = _fold_accents(variant)
+        if _matches_keyword(folded_var, folded_loc, allow_substring=False):
+            return True
+    return False
 
 
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*")
