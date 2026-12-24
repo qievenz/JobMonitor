@@ -132,6 +132,19 @@ searches:
     enabled: true
     filters: *remote_board_filters
 
+  # --- LinkedIn (endpoint público guest, sin login) ---
+  - name: "LinkedIn: .NET Remoto (Argentina)"
+    source: linkedin
+    url: "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=.net&location=Argentina&f_WT=2&f_TPR=r86400&start=0"
+    enabled: true
+    filters: *remote_board_filters
+
+  - name: "LinkedIn: C# Remoto (LATAM)"
+    source: linkedin
+    url: "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=C%23+.NET&location=Latin+America&f_WT=2&f_TPR=r86400&start=0"
+    enabled: true
+    filters: *remote_board_filters
+
 # Filtros globales locales (usados por Workana y como base para el resto)
 filters:
   # Máximo de propuestas actuales para alertar (solo aplica a fuentes con bids_count, ej. Workana)
@@ -169,3 +182,8 @@ telegram:
   timeout_seconds: 15
   max_retries: 4
   retry_base_seconds: 2
+
+web:
+  enabled: true
+  host: "0.0.0.0"
+  port: 8080

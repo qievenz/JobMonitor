@@ -11,8 +11,8 @@ def test_default_project_config_yaml_is_valid() -> None:
     cfg = load_config(repo_root / "config.yaml")
 
     sources = {s.source for s in cfg.searches}
-    assert sources == {"workana", "himalayas", "remoteok", "weworkremotely", "getonboard"}
-    assert len(cfg.searches) == 9
+    assert sources == {"workana", "himalayas", "remoteok", "weworkremotely", "getonboard", "linkedin"}
+    assert len(cfg.searches) == 11
     assert cfg.filters.max_bids == 10
     assert "c#" in cfg.filters.include_keywords
     assert ".net" in cfg.filters.include_keywords

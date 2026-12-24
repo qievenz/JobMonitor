@@ -9,7 +9,7 @@ from .parser import detect_challenge_page
 
 logger = logging.getLogger(__name__)
 
-_BLOCK_STATUS_CODES = frozenset({403, 429})
+_BLOCK_STATUS_CODES = frozenset({403, 429, 999})
 
 
 class WorkanaFetcher:
@@ -69,6 +69,17 @@ class WorkanaFetcher:
                 url=url,
                 status_code=status,
                 reason=f"HTTP {status} received from {source_label}/CDN",
+                source=source,
+            )
+
+        final_url = str(response.url)
+        if source == "linkedin" and any(
+            marker in final_url.lower() for marker in ("/authwall", "/login", "/checkpoint")
+        ):
+            raise FetchBlockedError(
+                url=url,
+                status_code=status,
+                reason=f"LinkedIn authwall redirect ({final_url})",
                 source=source,
             )
 

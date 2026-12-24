@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -77,9 +77,21 @@ class MonitorConfig:
     )
     accept_language: str = "es-ES,es;q=0.9,en;q=0.8"
     log_level: str = "INFO"
+    all_searches: tuple[SearchConfig, ...] = ()
+    source_filters: dict[str, FilterConfig] = field(default_factory=dict)
+    web_enabled: bool = True
+    web_host: str = "0.0.0.0"
+    web_port: int = 8080
 
     def effective_filters(self, search: SearchConfig) -> FilterConfig:
-        return search.filters if search.filters is not None else self.filters
+        if search.filters is not None:
+            return search.filters
+        if search.source in self.source_filters:
+            return self.source_filters[search.source]
+        return self.filters
+
+    def configured_searches(self) -> tuple[SearchConfig, ...]:
+        return self.all_searches if self.all_searches else self.searches
 
 
 def _to_str_tuple(raw: Any) -> tuple[str, ...]:
@@ -193,6 +205,14 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
         raise ValueError(f"Invalid YAML root in {resolved_path}; expected mapping.")
 
     global_filters = _parse_filter_config(raw_data.get("filters"))
+    raw_source_filters = raw_data.get("source_filters") or {}
+    source_filters: dict[str, FilterConfig] = {}
+    if isinstance(raw_source_filters, dict):
+        for raw_src, raw_fc in raw_source_filters.items():
+            norm_src = normalize_source_name(str(raw_src))
+            if norm_src in SUPPORTED_SOURCES and isinstance(raw_fc, dict):
+                source_filters[norm_src] = _parse_filter_config(raw_fc, base=global_filters)
+
     searches = _parse_searches(raw_data.get("searches"), global_filters)
     active_searches = tuple(s for s in searches if s.enabled)
     if not active_searches:
@@ -223,9 +243,22 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
     if poll_jitter < 0:
         raise ValueError("poll_jitter_seconds cannot be negative.")
 
+    web_raw = raw_data.get("web") or {}
+    web_enabled_env = os.getenv("WEB_ENABLED", "").strip().lower()
+    if web_enabled_env in {"0", "false", "no", "off"}:
+        web_enabled = False
+    elif web_enabled_env in {"1", "true", "yes", "on"}:
+        web_enabled = True
+    else:
+        web_enabled = bool(web_raw.get("enabled", True))
+    web_host = os.getenv("WEB_HOST") or str(web_raw.get("host", "0.0.0.0"))
+    web_port = int(os.getenv("WEB_PORT") or web_raw.get("port", 8080))
+
     return MonitorConfig(
         searches=active_searches,
+        all_searches=searches,
         filters=global_filters,
+        source_filters=source_filters,
         telegram=telegram_cfg,
         db_path=Path(db_path_str),
         poll_interval_seconds=poll_interval,
@@ -251,4 +284,157 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
             monitor_raw.get("accept_language", "es-ES,es;q=0.9,en;q=0.8")
         ),
         log_level=os.getenv("LOG_LEVEL") or str(monitor_raw.get("log_level", "INFO")),
+        web_enabled=web_enabled,
+        web_host=web_host,
+        web_port=web_port,
+    )
+
+
+def filter_config_to_dict(fc: FilterConfig) -> dict[str, Any]:
+    return {
+        "max_bids": fc.max_bids,
+        "include_keywords": list(fc.include_keywords),
+        "exclude_keywords": list(fc.exclude_keywords),
+        "require_verified_payment": fc.require_verified_payment,
+        "require_include_match": fc.require_include_match,
+        "require_remote": fc.require_remote,
+        "allowed_locations": list(fc.allowed_locations),
+        "exclude_locations": list(fc.exclude_locations),
+        "min_budget_usd": fc.min_budget_usd,
+        "min_client_rating": fc.min_client_rating,
+    }
+
+
+def search_config_to_dict(sc: SearchConfig) -> dict[str, Any]:
+    return {
+        "name": sc.name,
+        "source": sc.source,
+        "url": sc.url,
+        "enabled": sc.enabled,
+        "filters": filter_config_to_dict(sc.filters) if sc.filters is not None else None,
+    }
+
+
+def export_web_config(config: MonitorConfig) -> dict[str, Any]:
+    all_searches = config.configured_searches()
+    effective_source_filters: dict[str, FilterConfig] = {}
+    for src in sorted(SUPPORTED_SOURCES):
+        if src in config.source_filters:
+            effective_source_filters[src] = config.source_filters[src]
+        else:
+            first_match = next(
+                (s for s in all_searches if s.source == src and s.filters is not None),
+                None,
+            )
+            effective_source_filters[src] = (
+                first_match.filters
+                if first_match is not None and first_match.filters is not None
+                else config.filters
+            )
+
+    serialized_searches: list[dict[str, Any]] = []
+    for s in all_searches:
+        item = search_config_to_dict(s)
+        if s.filters is not None and s.filters == effective_source_filters.get(s.source):
+            item["filters"] = None
+        serialized_searches.append(item)
+
+    return {
+        "poll_interval_seconds": config.poll_interval_seconds,
+        "global_filters": filter_config_to_dict(config.filters),
+        "source_filters": {
+            src: filter_config_to_dict(fc)
+            for src, fc in effective_source_filters.items()
+        },
+        "searches": serialized_searches,
+    }
+
+
+def _parse_optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    return int(value)
+
+
+def _parse_optional_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def _parse_web_filter_dict(raw: dict[str, Any], base: FilterConfig) -> FilterConfig:
+    cleaned = dict(raw)
+    if "max_bids" in cleaned:
+        cleaned["max_bids"] = _parse_optional_int(cleaned["max_bids"])
+    if "min_budget_usd" in cleaned:
+        cleaned["min_budget_usd"] = _parse_optional_int(cleaned["min_budget_usd"])
+    if "min_client_rating" in cleaned:
+        cleaned["min_client_rating"] = _parse_optional_float(cleaned["min_client_rating"])
+    return _parse_filter_config(cleaned, base=base)
+
+
+def apply_web_config(base: MonitorConfig, data: dict[str, Any]) -> MonitorConfig:
+    if not isinstance(data, dict):
+        raise ValueError("Web config payload must be a JSON object.")
+
+    global_filters = (
+        _parse_web_filter_dict(data["global_filters"], base.filters)
+        if isinstance(data.get("global_filters"), dict)
+        else base.filters
+    )
+
+    source_filters = dict(base.source_filters)
+    if isinstance(data.get("source_filters"), dict):
+        source_filters = {}
+        for raw_src, raw_fc in data["source_filters"].items():
+            norm_src = normalize_source_name(str(raw_src))
+            if norm_src in SUPPORTED_SOURCES and isinstance(raw_fc, dict):
+                source_filters[norm_src] = _parse_web_filter_dict(raw_fc, global_filters)
+
+    all_searches_list: list[SearchConfig] = []
+    if isinstance(data.get("searches"), list):
+        for idx, entry in enumerate(data["searches"], start=1):
+            if not isinstance(entry, dict):
+                continue
+            url = str(entry.get("url") or "").strip()
+            if not url:
+                continue
+            name = str(entry.get("name") or f"Search #{idx}").strip()
+            source = str(entry.get("source") or "").strip()
+            enabled = bool(entry.get("enabled", True))
+            raw_filters = entry.get("filters")
+            if isinstance(raw_filters, dict):
+                src_key = normalize_source_name(source) if source else infer_source_from_url(url)
+                filter_base = source_filters.get(src_key, global_filters)
+                override_filters: FilterConfig | None = _parse_web_filter_dict(raw_filters, filter_base)
+            else:
+                override_filters = None
+            all_searches_list.append(
+                SearchConfig(
+                    name=name,
+                    url=url,
+                    enabled=enabled,
+                    filters=override_filters,
+                    source=source,
+                )
+            )
+    else:
+        all_searches_list = list(base.configured_searches())
+
+    all_searches = tuple(all_searches_list)
+    active_searches = tuple(s for s in all_searches if s.enabled)
+
+    poll_interval = base.poll_interval_seconds
+    if "poll_interval_seconds" in data and data["poll_interval_seconds"] not in (None, ""):
+        poll_interval = int(data["poll_interval_seconds"])
+        if poll_interval < 30:
+            raise ValueError("poll_interval_seconds must be at least 30 seconds.")
+
+    return replace(
+        base,
+        searches=active_searches,
+        all_searches=all_searches,
+        filters=global_filters,
+        source_filters=source_filters,
+        poll_interval_seconds=poll_interval,
     )

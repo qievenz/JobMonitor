@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .models import Job
 
@@ -16,7 +19,8 @@ class JobStorage:
         self.db_path = db_path
         if str(db_path) != ":memory:":
             db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path))
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -57,7 +61,8 @@ class JobStorage:
             )
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> JobStorage:
         return self
@@ -66,14 +71,15 @@ class JobStorage:
         self.close()
 
     def get_state(self, key: str) -> str | None:
-        row = self._conn.execute(
-            "SELECT value FROM monitor_state WHERE key = ?",
-            (key,),
-        ).fetchone()
-        return str(row["value"]) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM monitor_state WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return str(row["value"]) if row else None
 
     def set_state(self, key: str, value: str) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO monitor_state (key, value)
@@ -83,41 +89,68 @@ class JobStorage:
                 (key, value),
             )
 
+    def delete_state(self, key: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM monitor_state WHERE key = ?",
+                (key,),
+            )
+
+    def get_web_config(self) -> dict[str, Any] | None:
+        raw = self.get_state("web_config_override")
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def save_web_config(self, payload: dict[str, Any]) -> None:
+        self.set_state("web_config_override", json.dumps(payload, ensure_ascii=False))
+
+    def clear_web_config(self) -> None:
+        self.delete_state("web_config_override")
+
     def is_initialized(self) -> bool:
-        if self.get_state("initialized") == "1":
-            return True
-        row = self._conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
-        return bool(row and row["cnt"] > 0)
+        with self._lock:
+            if self.get_state("initialized") == "1":
+                return True
+            row = self._conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
+            return bool(row and row["cnt"] > 0)
 
     def mark_initialized(self) -> None:
         self.set_state("initialized", "1")
 
     def is_source_initialized(self, source: str) -> bool:
-        key = f"source_initialized:{source}"
-        if self.get_state(key) == "1":
-            return True
-        row = self._conn.execute(
-            "SELECT 1 FROM jobs WHERE source = ? LIMIT 1",
-            (source,),
-        ).fetchone()
-        return row is not None
+        with self._lock:
+            key = f"source_initialized:{source}"
+            if self.get_state(key) == "1":
+                return True
+            row = self._conn.execute(
+                "SELECT 1 FROM jobs WHERE source = ? LIMIT 1",
+                (source,),
+            ).fetchone()
+            return row is not None
 
     def mark_source_initialized(self, source: str) -> None:
         self.set_state(f"source_initialized:{source}", "1")
         self.set_state("initialized", "1")
 
     def get_job(self, job_slug: str) -> sqlite3.Row | None:
-        return self._conn.execute(
-            "SELECT * FROM jobs WHERE job_slug = ?",
-            (job_slug,),
-        ).fetchone()
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM jobs WHERE job_slug = ?",
+                (job_slug,),
+            ).fetchone()
 
     def has_job(self, job_slug: str) -> bool:
-        row = self._conn.execute(
-            "SELECT 1 FROM jobs WHERE job_slug = ?",
-            (job_slug,),
-        ).fetchone()
-        return row is not None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM jobs WHERE job_slug = ?",
+                (job_slug,),
+            ).fetchone()
+            return row is not None
 
     def upsert_seen_job(
         self,
@@ -128,46 +161,47 @@ class JobStorage:
     ) -> bool:
         """Insert a new job or update last_seen_at/bids_count. Returns True if newly inserted."""
         now = _utc_now_iso()
-        existing = self.get_job(job.slug)
-        if existing is None:
+        with self._lock:
+            existing = self.get_job(job.slug)
+            if existing is None:
+                with self._conn:
+                    self._conn.execute(
+                        """
+                        INSERT INTO jobs (
+                            job_slug, url, title, search_name, source,
+                            first_seen_at, last_seen_at, bids_count,
+                            notified, filter_status
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            job.slug,
+                            job.url,
+                            job.title,
+                            job.search_name,
+                            job.source,
+                            now,
+                            now,
+                            job.bids_count,
+                            1 if notified else 0,
+                            filter_status,
+                        ),
+                    )
+                return True
+
             with self._conn:
                 self._conn.execute(
                     """
-                    INSERT INTO jobs (
-                        job_slug, url, title, search_name, source,
-                        first_seen_at, last_seen_at, bids_count,
-                        notified, filter_status
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    UPDATE jobs
+                    SET last_seen_at = ?, bids_count = COALESCE(?, bids_count)
+                    WHERE job_slug = ?
                     """,
-                    (
-                        job.slug,
-                        job.url,
-                        job.title,
-                        job.search_name,
-                        job.source,
-                        now,
-                        now,
-                        job.bids_count,
-                        1 if notified else 0,
-                        filter_status,
-                    ),
+                    (now, job.bids_count, job.slug),
                 )
-            return True
-
-        with self._conn:
-            self._conn.execute(
-                """
-                UPDATE jobs
-                SET last_seen_at = ?, bids_count = COALESCE(?, bids_count)
-                WHERE job_slug = ?
-                """,
-                (now, job.bids_count, job.slug),
-            )
-        return False
+            return False
 
     def mark_notified(self, job_slug: str) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 UPDATE jobs
@@ -178,7 +212,7 @@ class JobStorage:
             )
 
     def mark_filter_status(self, job_slug: str, status: str) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 UPDATE jobs
@@ -217,5 +251,60 @@ class JobStorage:
         self.set_state(key, current.isoformat())
 
     def count_jobs(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
-        return int(row["cnt"]) if row else 0
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def list_recent_jobs(
+        self,
+        *,
+        limit: int = 50,
+        source: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
+        if status:
+            clauses.append("filter_status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT job_slug, url, title, search_name, source,
+                       first_seen_at, last_seen_at, bids_count,
+                       notified, filter_status
+                FROM jobs
+                {where_sql}
+                ORDER BY first_seen_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_source_stats(self) -> dict[str, dict[str, int]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT source, filter_status, COUNT(*) AS cnt
+                FROM jobs
+                GROUP BY source, filter_status
+                """
+            ).fetchall()
+        stats: dict[str, dict[str, int]] = {}
+        for row in rows:
+            src = str(row["source"])
+            st = str(row["filter_status"])
+            cnt = int(row["cnt"])
+            bucket = stats.setdefault(
+                src, {"total": 0, "notified": 0, "filtered_out": 0, "seeded": 0, "pending": 0}
+            )
+            bucket["total"] += cnt
+            if st in bucket:
+                bucket[st] += cnt
+        return stats

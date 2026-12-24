@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
+
+from .config import MonitorConfig, apply_web_config, export_web_config
+from .sources import SOURCE_DISPLAY_NAMES, SUPPORTED_SOURCES
+from .sources.linkedin import build_linkedin_search_url
+from .storage import JobStorage
+from .web_ui import WEB_UI_HTML
+
+logger = logging.getLogger(__name__)
+
+_SOURCE_ORDER = (
+    "linkedin",
+    "getonboard",
+    "workana",
+    "himalayas",
+    "remoteok",
+    "weworkremotely",
+)
+
+
+class ConfigWebServer:
+    """Lightweight stdlib HTTP server exposing the per-source configuration UI and JSON API."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        base_config: MonitorConfig,
+        storage: JobStorage,
+        get_current_config: Callable[[], MonitorConfig],
+        on_config_updated: Callable[[MonitorConfig], None],
+        on_trigger_cycle: Callable[[], None] | None = None,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._base_config = base_config
+        self._storage = storage
+        self._get_current_config = get_current_config
+        self._on_config_updated = on_config_updated
+        self._on_trigger_cycle = on_trigger_cycle
+        self._lock = threading.RLock()
+        self._server = ThreadingHTTPServer((host, port), self._build_handler())
+        self._server.daemon_threads = True
+        self._thread: threading.Thread | None = None
+
+    @property
+    def server_port(self) -> int:
+        return int(self._server.server_address[1])
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            name="jobmonitor-web",
+            daemon=True,
+        )
+        self._thread.start()
+        logger.info("Web UI listening on http://%s:%d", self._host, self.server_port)
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+
+    def _ordered_sources(self) -> list[dict[str, str]]:
+        seen: set[str] = set()
+        ordered: list[dict[str, str]] = []
+        for src in _SOURCE_ORDER:
+            if src in SUPPORTED_SOURCES:
+                seen.add(src)
+                ordered.append(
+                    {"id": src, "display_name": SOURCE_DISPLAY_NAMES.get(src, src.title())}
+                )
+        for src in sorted(SUPPORTED_SOURCES):
+            if src not in seen:
+                ordered.append(
+                    {"id": src, "display_name": SOURCE_DISPLAY_NAMES.get(src, src.title())}
+                )
+        return ordered
+
+    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                logger.debug("WebUI %s - " + format, self.address_string(), *args)
+
+            def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_html(self, html_text: str) -> None:
+                body = html_text.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _read_json_body(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length <= 0:
+                    return {}
+                if length > 1_000_000:
+                    raise ValueError("Request body too large.")
+                raw = self.rfile.read(length).decode("utf-8")
+                parsed = json.loads(raw)
+                if not isinstance(parsed, dict):
+                    raise ValueError("Expected JSON object.")
+                return parsed
+
+            def do_GET(self) -> None:
+                parsed = urlparse(self.path)
+                path = parsed.path
+
+                if path in {"/", "/index.html"}:
+                    self._send_html(WEB_UI_HTML)
+                    return
+
+                if path == "/api/health":
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    return
+
+                if path == "/api/config":
+                    with owner._lock:
+                        cfg = owner._get_current_config()
+                        payload = {
+                            "sources": owner._ordered_sources(),
+                            "config": export_web_config(cfg),
+                            "has_override": owner._storage.get_web_config() is not None,
+                            "stats": owner._storage.get_source_stats(),
+                        }
+                    self._send_json(HTTPStatus.OK, payload)
+                    return
+
+                if path == "/api/jobs":
+                    qs = parse_qs(parsed.query)
+                    source = (qs.get("source") or [""])[0].strip() or None
+                    status = (qs.get("status") or [""])[0].strip() or None
+                    try:
+                        limit = int((qs.get("limit") or ["50"])[0])
+                    except ValueError:
+                        limit = 50
+                    jobs = owner._storage.list_recent_jobs(
+                        limit=limit,
+                        source=source,
+                        status=status,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "jobs": jobs,
+                            "stats": owner._storage.get_source_stats(),
+                        },
+                    )
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+            def do_PUT(self) -> None:
+                parsed = urlparse(self.path)
+                if parsed.path != "/api/config":
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                    return
+                try:
+                    body = self._read_json_body()
+                    with owner._lock:
+                        new_cfg = apply_web_config(owner._base_config, body)
+                        exported = export_web_config(new_cfg)
+                        owner._storage.save_web_config(exported)
+                        owner._on_config_updated(new_cfg)
+                except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "config": exported})
+
+            def do_POST(self) -> None:
+                parsed = urlparse(self.path)
+
+                if parsed.path == "/api/config/reset":
+                    with owner._lock:
+                        owner._storage.clear_web_config()
+                        owner._on_config_updated(owner._base_config)
+                        exported = export_web_config(owner._base_config)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "config": exported})
+                    return
+
+                if parsed.path == "/api/linkedin-url":
+                    try:
+                        body = self._read_json_body()
+                        url = build_linkedin_search_url(
+                            keywords=str(body.get("keywords") or ""),
+                            location=str(body.get("location") or ""),
+                            modality=str(body.get("modality") or "remote"),
+                            time_range=str(body.get("time_range") or "r86400"),
+                            start=int(body.get("start") or 0),
+                        )
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    self._send_json(HTTPStatus.OK, {"url": url})
+                    return
+
+                if parsed.path == "/api/run-now":
+                    if owner._on_trigger_cycle is not None:
+                        owner._on_trigger_cycle()
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        return Handler

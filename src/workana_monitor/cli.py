@@ -8,12 +8,13 @@ import sys
 import threading
 from datetime import datetime, timezone
 
-from .config import MonitorConfig, load_config
+from .config import MonitorConfig, apply_web_config, load_config
 from .fetcher import WorkanaFetcher
 from .monitor import WorkanaMonitor
 from .sources import display_source_name
 from .storage import JobStorage
 from .telegram import TelegramNotifier
+from .web import ConfigWebServer
 
 logger = logging.getLogger(__name__)
 
@@ -82,56 +83,91 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Send a single verification message to Telegram and exit.",
     )
+    parser.add_argument(
+        "--no-web",
+        action="store_true",
+        help="Disable the built-in configuration Web UI server.",
+    )
+    parser.add_argument(
+        "--web-only",
+        action="store_true",
+        help="Run only the configuration Web UI without polling jobs.",
+    )
+    parser.add_argument(
+        "--web-host",
+        default=None,
+        help="Host interface for the Web UI (overrides config/WEB_HOST).",
+    )
+    parser.add_argument(
+        "--web-port",
+        type=int,
+        default=None,
+        help="Port for the Web UI (overrides config/WEB_PORT).",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        config = load_config(args.config)
+        base_config = load_config(args.config)
     except Exception as exc:
         _configure_logging("INFO")
         logger.error("Configuration error: %s", exc)
         return 2
 
-    _configure_logging(config.log_level)
+    _configure_logging(base_config.log_level)
 
     if args.test_telegram:
-        return _run_test_telegram(config)
+        return _run_test_telegram(base_config)
 
     stop_event = threading.Event()
+    wake_event = threading.Event()
 
     def _handle_signal(signum: int, _frame: object) -> None:
         sig_name = signal.Signals(signum).name
         logger.info("Received %s; shutting down gracefully...", sig_name)
         stop_event.set()
+        wake_event.set()
 
     signal.signal(signal.SIGINT, _handle_signal)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _handle_signal)
 
-    active_sources = sorted({s.source for s in config.searches})
-    logger.info(
-        "Starting Job Monitor (sources=%s, searches=%d, poll=%ds ±%ds, db=%s, dry_run=%s)",
-        ",".join(active_sources),
-        len(config.searches),
-        config.poll_interval_seconds,
-        config.poll_jitter_seconds,
-        config.db_path,
-        args.dry_run,
-    )
-
     with (
-        JobStorage(config.db_path) as storage,
+        JobStorage(base_config.db_path) as storage,
         WorkanaFetcher(
-            user_agent=config.user_agent,
-            accept_language=config.accept_language,
-            timeout_seconds=config.request_timeout_seconds,
+            user_agent=base_config.user_agent,
+            accept_language=base_config.accept_language,
+            timeout_seconds=base_config.request_timeout_seconds,
         ) as fetcher,
-        TelegramNotifier(config.telegram) as notifier,
+        TelegramNotifier(base_config.telegram) as notifier,
     ):
+        active_config = base_config
+        saved_web_cfg = storage.get_web_config()
+        if saved_web_cfg is not None:
+            try:
+                active_config = apply_web_config(base_config, saved_web_cfg)
+                logger.info("Loaded runtime configuration overrides from SQLite.")
+            except Exception as exc:
+                logger.warning(
+                    "Ignoring invalid web_config_override in SQLite (%s); using config.yaml.",
+                    exc,
+                )
+
+        active_sources = sorted({s.source for s in active_config.searches})
+        logger.info(
+            "Starting Job Monitor (sources=%s, searches=%d, poll=%ds ±%ds, db=%s, dry_run=%s)",
+            ",".join(active_sources),
+            len(active_config.searches),
+            active_config.poll_interval_seconds,
+            active_config.poll_jitter_seconds,
+            active_config.db_path,
+            args.dry_run,
+        )
+
         monitor = WorkanaMonitor(
-            config=config,
+            config=active_config,
             storage=storage,
             fetcher=fetcher,
             notifier=notifier,
@@ -139,27 +175,60 @@ def main(argv: list[str] | None = None) -> int:
             sleep_fn=lambda sec: stop_event.wait(timeout=sec),
         )
 
-        while not stop_event.is_set():
-            stats = monitor.run_cycle()
-            logger.info(
-                "Cycle finished: searches_ok=%d blocked=%d failed=%d fetched=%d "
-                "seeded=%d filtered=%d notified=%d notify_failed=%d",
-                stats.searches_ok,
-                stats.searches_blocked,
-                stats.searches_failed,
-                stats.jobs_fetched,
-                stats.jobs_seeded,
-                stats.jobs_filtered,
-                stats.jobs_notified,
-                stats.jobs_notify_failed,
+        web_server: ConfigWebServer | None = None
+        should_start_web = (
+            (active_config.web_enabled or args.web_only)
+            and not args.no_web
+            and not args.once
+        )
+        if should_start_web:
+            web_host = args.web_host or active_config.web_host
+            web_port = args.web_port if args.web_port is not None else active_config.web_port
+            web_server = ConfigWebServer(
+                host=web_host,
+                port=web_port,
+                base_config=base_config,
+                storage=storage,
+                get_current_config=monitor.get_config,
+                on_config_updated=monitor.update_config,
+                on_trigger_cycle=wake_event.set,
             )
+            web_server.start()
 
-            if args.once:
-                return 0 if stats.searches_ok > 0 or stats.searches_blocked == 0 else 1
+        try:
+            if args.web_only:
+                while not stop_event.is_set():
+                    stop_event.wait(timeout=1.0)
+                return 0
 
-            sleep_seconds = _compute_sleep_seconds(config, stats.recommended_backoff_seconds)
-            logger.info("Sleeping %.1fs until next cycle...", sleep_seconds)
-            stop_event.wait(timeout=sleep_seconds)
+            while not stop_event.is_set():
+                wake_event.clear()
+                stats = monitor.run_cycle()
+                logger.info(
+                    "Cycle finished: searches_ok=%d blocked=%d failed=%d fetched=%d "
+                    "seeded=%d filtered=%d notified=%d notify_failed=%d",
+                    stats.searches_ok,
+                    stats.searches_blocked,
+                    stats.searches_failed,
+                    stats.jobs_fetched,
+                    stats.jobs_seeded,
+                    stats.jobs_filtered,
+                    stats.jobs_notified,
+                    stats.jobs_notify_failed,
+                )
+
+                if args.once:
+                    return 0 if stats.searches_ok > 0 or stats.searches_blocked == 0 else 1
+
+                current_cfg = monitor.get_config()
+                sleep_seconds = _compute_sleep_seconds(
+                    current_cfg, stats.recommended_backoff_seconds
+                )
+                logger.info("Sleeping %.1fs until next cycle...", sleep_seconds)
+                wake_event.wait(timeout=sleep_seconds)
+        finally:
+            if web_server is not None:
+                web_server.stop()
 
     logger.info("Workana Monitor stopped cleanly.")
     return 0

@@ -7,6 +7,7 @@ from ..models import Job, ParseError
 from ..parser import parse_workana_jobs_html
 from .getonboard import parse_getonboard_payload
 from .himalayas import parse_himalayas_payload
+from .linkedin import parse_linkedin_payload
 from .remoteok import parse_remoteok_payload
 from .weworkremotely import parse_weworkremotely_payload
 
@@ -18,6 +19,7 @@ SOURCE_DISPLAY_NAMES: dict[str, str] = {
     "remoteok": "Remote OK",
     "weworkremotely": "We Work Remotely",
     "getonboard": "Get on Board",
+    "linkedin": "LinkedIn",
 }
 
 SOURCE_ACCEPT_HEADERS: dict[str, str] = {
@@ -26,6 +28,7 @@ SOURCE_ACCEPT_HEADERS: dict[str, str] = {
     "remoteok": "application/json, */*;q=0.8",
     "weworkremotely": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     "getonboard": "application/json, */*;q=0.8",
+    "linkedin": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
 _SOURCE_PARSERS: dict[str, SourceParser] = {
@@ -34,6 +37,7 @@ _SOURCE_PARSERS: dict[str, SourceParser] = {
     "remoteok": parse_remoteok_payload,
     "weworkremotely": parse_weworkremotely_payload,
     "getonboard": parse_getonboard_payload,
+    "linkedin": parse_linkedin_payload,
 }
 
 SUPPORTED_SOURCES: frozenset[str] = frozenset(_SOURCE_PARSERS.keys())
@@ -45,6 +49,7 @@ _HOST_SOURCE_MAP: tuple[tuple[str, str], ...] = (
     ("remoteok.io", "remoteok"),
     ("weworkremotely.com", "weworkremotely"),
     ("getonbrd.com", "getonboard"),
+    ("linkedin.com", "linkedin"),
 )
 
 
@@ -58,6 +63,7 @@ def normalize_source_name(source: str | None) -> str:
         "wwr": "weworkremotely",
         "getonboard": "getonboard",
         "getonbrd": "getonboard",
+        "linkedin": "linkedin",
     }
     return aliases.get(cleaned, cleaned)
 
@@ -81,7 +87,15 @@ def accept_header_for_source(source: str) -> str:
     )
 
 
-def parse_source_payload(source: str, payload: str, *, search_name: str = "") -> list[Job]:
+def parse_source_payload(
+    source: str,
+    payload: str,
+    *,
+    search_name: str = "",
+    search_url: str = "",
+) -> list[Job]:
+    if source == "linkedin":
+        return parse_linkedin_payload(payload, search_name, search_url=search_url)
     parser = _SOURCE_PARSERS.get(source)
     if parser is None:
         raise ParseError(f"Unsupported job source: {source!r}")

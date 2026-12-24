@@ -5,7 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     CONFIG_PATH=/app/config.yaml \
-    DB_PATH=/data/monitor.db
+    DB_PATH=/data/monitor.db \
+    WEB_HOST=0.0.0.0 \
+    WEB_PORT=8080
 
 WORKDIR /app
 
@@ -25,5 +27,7 @@ COPY config.yaml ./config.yaml
 USER monitor
 
 VOLUME ["/data"]
+
+EXPOSE 8080
 
 ENTRYPOINT ["workana-monitor"]

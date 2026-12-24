@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -46,6 +47,7 @@ class WorkanaMonitor:
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self._config = config
+        self._config_lock = threading.RLock()
         self._storage = storage
         self._fetcher = fetcher
         self._notifier = notifier
@@ -53,15 +55,24 @@ class WorkanaMonitor:
         self._sleep = sleep_fn
         self._consecutive_blocks = 0
 
+    def get_config(self) -> MonitorConfig:
+        with self._config_lock:
+            return self._config
+
+    def update_config(self, config: MonitorConfig) -> None:
+        with self._config_lock:
+            self._config = config
+
     @property
     def consecutive_blocks(self) -> int:
         return self._consecutive_blocks
 
     def run_cycle(self) -> CycleStats:
+        config = self.get_config()
         stats = CycleStats()
         seed_sources: set[str] = set()
-        if not self._dry_run and self._config.seed_on_first_run:
-            for search in self._config.searches:
+        if not self._dry_run and config.seed_on_first_run:
+            for search in config.searches:
                 if not self._storage.is_source_initialized(search.source):
                     seed_sources.add(search.source)
         if seed_sources:
@@ -77,9 +88,9 @@ class WorkanaMonitor:
         seeded_sources_ok: set[str] = set()
         seeded_searches_ok = 0
 
-        for idx, search in enumerate(self._config.searches):
-            if idx > 0 and self._config.inter_search_delay_seconds > 0:
-                self._sleep(self._config.inter_search_delay_seconds)
+        for idx, search in enumerate(config.searches):
+            if idx > 0 and config.inter_search_delay_seconds > 0:
+                self._sleep(config.inter_search_delay_seconds)
 
             is_seed_search = search.source in seed_sources
             logger.info("Checking search %r (source=%s)", search.name, search.source)
@@ -93,6 +104,7 @@ class WorkanaMonitor:
                     search.source,
                     payload,
                     search_name=search.name,
+                    search_url=search.url,
                 )
             except FetchBlockedError as exc:
                 stats.searches_blocked += 1
@@ -128,7 +140,7 @@ class WorkanaMonitor:
                 search.source,
             )
 
-            effective_filters = self._config.effective_filters(search)
+            effective_filters = config.effective_filters(search)
             for job in jobs:
                 if job.slug in cycle_seen_slugs:
                     continue
@@ -185,7 +197,7 @@ class WorkanaMonitor:
                 message = format_job_message(
                     job,
                     matched_keywords=result.matched_include_keywords,
-                    description_max_chars=self._config.description_max_chars,
+                    description_max_chars=config.description_max_chars,
                 )
 
                 if self._notifier.send_html(message):
@@ -215,7 +227,7 @@ class WorkanaMonitor:
                 ordered_sources,
                 stats.jobs_seeded,
             )
-            if self._config.notify_on_startup_seed and not self._dry_run:
+            if config.notify_on_startup_seed and not self._dry_run:
                 seed_msg = format_seed_message(
                     indexed_count=stats.jobs_seeded,
                     searches_count=seeded_searches_ok,
@@ -227,8 +239,8 @@ class WorkanaMonitor:
             self._consecutive_blocks += 1
             backoff = compute_backoff_seconds(
                 self._consecutive_blocks,
-                base_seconds=self._config.backoff_base_seconds,
-                max_seconds=self._config.backoff_max_seconds,
+                base_seconds=config.backoff_base_seconds,
+                max_seconds=config.backoff_max_seconds,
             )
             stats.recommended_backoff_seconds = backoff
             logger.warning(
@@ -236,7 +248,7 @@ class WorkanaMonitor:
                 backoff,
                 self._consecutive_blocks,
             )
-            self._maybe_send_block_alert(first_block_error, backoff)
+            self._maybe_send_block_alert(first_block_error, backoff, config)
         elif stats.searches_ok > 0:
             if self._consecutive_blocks > 0:
                 logger.info("Access restored; resetting consecutive block counter.")
@@ -244,14 +256,20 @@ class WorkanaMonitor:
 
         return stats
 
-    def _maybe_send_block_alert(self, error: FetchBlockedError, backoff_seconds: int) -> None:
+    def _maybe_send_block_alert(
+        self,
+        error: FetchBlockedError,
+        backoff_seconds: int,
+        config: MonitorConfig | None = None,
+    ) -> None:
+        cfg = config or self.get_config()
         if self._dry_run:
             logger.warning("[DRY-RUN] Block alert suppressed: %s", error)
             return
 
         source_key = error.source or None
         if not self._storage.can_send_block_alert(
-            self._config.block_alert_cooldown_seconds,
+            cfg.block_alert_cooldown_seconds,
             source=source_key,
         ):
             logger.info("Block alert skipped due to active cooldown (source=%s).", error.source)
