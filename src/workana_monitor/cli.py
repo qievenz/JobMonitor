@@ -242,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                 get_current_config=monitor.get_config,
                 on_config_updated=monitor.update_config,
                 on_trigger_cycle=wake_event.set,
+                get_status=monitor.get_status,
             )
             web_server.start()
 

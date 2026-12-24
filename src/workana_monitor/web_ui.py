@@ -327,6 +327,57 @@ WEB_UI_HTML = """<!DOCTYPE html>
     a:hover { text-decoration: underline; }
     .poll-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); }
     .poll-inline input { width: 78px; padding: 5px 8px; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .status-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 24px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.83rem;
+    }
+    .status-bar.hidden { display: none; }
+    .status-bar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+    }
+    .status-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex: 0 0 auto;
+    }
+    .status-dot.running {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25);
+      animation: statusPulse 1.3s ease-in-out infinite;
+    }
+    @keyframes statusPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .status-detail { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 56vw; }
+    .status-metrics { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      background: var(--panel-2);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), #22c55e);
+      transition: width 0.35s ease;
+    }
   </style>
 </head>
 <body>
@@ -348,6 +399,19 @@ WEB_UI_HTML = """<!DOCTYPE html>
       </span>
     </div>
   </header>
+  <div id="runStatusBar" class="status-bar hidden">
+    <div class="status-bar-row">
+      <div class="status-main">
+        <span id="statusDot" class="status-dot"></span>
+        <strong id="statusPhase">Inactivo</strong>
+        <span id="statusDetail" class="status-detail"></span>
+      </div>
+      <div id="statusMetrics" class="status-metrics"></div>
+    </div>
+    <div id="progressTrack" class="progress-track hidden">
+      <div id="progressFill" class="progress-fill"></div>
+    </div>
+  </div>
 
   <div class="layout">
     <aside>
@@ -1382,21 +1446,155 @@ WEB_UI_HTML = """<!DOCTYPE html>
       await loadConfig();
     };
 
+    const PHASE_LABELS = {
+      idle: 'En espera',
+      starting: 'Iniciando ciclo',
+      fetching: 'Buscando ofertas',
+      filtering: 'Filtrando ofertas',
+      linkedin_detail: 'Leyendo detalle en LinkedIn',
+      llm: 'Evaluando con IA (Ollama)',
+      email: 'Revisando Gmail',
+    };
+    let statusTimer = null;
+    let lastStatusKey = '';
+    let wasRunning = false;
+
+    function renderRunStatus(st) {
+      const bar = document.getElementById('runStatusBar');
+      const dot = document.getElementById('statusDot');
+      const phaseEl = document.getElementById('statusPhase');
+      const detailEl = document.getElementById('statusDetail');
+      const metricsEl = document.getElementById('statusMetrics');
+      const track = document.getElementById('progressTrack');
+      const fill = document.getElementById('progressFill');
+      const btn = document.getElementById('btnRunNow');
+
+      const running = Boolean(st && st.running);
+      btn.disabled = running;
+      btn.textContent = running ? 'Ejecutando…' : 'Ejecutar';
+      btn.title = running ? 'Hay un análisis en ejecución' : 'Ejecuta un ciclo ahora';
+
+      if (running) {
+        bar.classList.remove('hidden');
+        dot.classList.add('running');
+        phaseEl.textContent = PHASE_LABELS[st.phase] || 'Ejecutando';
+        const parts = [];
+        if (st.current_search) parts.push(st.current_search);
+        if (st.current_job) parts.push(st.current_job);
+        detailEl.textContent = parts.join(' · ');
+        detailEl.title = detailEl.textContent;
+
+        const done = Number(st.searches_done || 0);
+        const total = Number(st.searches_total || 0);
+        const fetched = Number(st.jobs_fetched || 0);
+        const filtered = Number(st.jobs_filtered || 0);
+        const notified = Number(st.jobs_notified || 0);
+        const seeded = Number(st.jobs_seeded || 0);
+        const elapsed = Number(st.elapsed_seconds || 0);
+        const mParts = [];
+        if (total > 0) mParts.push(`${done}/${total} búsquedas`);
+        if (st.jobs_total_in_search > 0 && st.jobs_processed > 0) {
+          mParts.push(`oferta ${st.jobs_processed}/${st.jobs_total_in_search}`);
+        }
+        mParts.push(`${fetched} vistas`);
+        mParts.push(`${filtered} filtradas`);
+        mParts.push(`${notified} notificadas`);
+        if (seeded > 0) mParts.push(`${seeded} seed`);
+        mParts.push(`${elapsed}s`);
+        metricsEl.textContent = mParts.join(' · ');
+
+        let pct = 0;
+        if (total > 0) {
+          const inSearchFrac = (st.jobs_total_in_search > 0 && st.jobs_processed > 0)
+            ? Math.min(1, st.jobs_processed / st.jobs_total_in_search)
+            : 0;
+          pct = Math.min(100, Math.round(((done + inSearchFrac) / total) * 100));
+        }
+        track.classList.remove('hidden');
+        fill.style.width = `${Math.max(4, pct)}%`;
+      } else if (st && st.last_summary) {
+        bar.classList.remove('hidden');
+        dot.classList.remove('running');
+        phaseEl.textContent = 'Último ciclo';
+        detailEl.textContent = st.last_summary;
+        detailEl.title = st.last_summary;
+        metricsEl.textContent = st.finished_at
+          ? st.finished_at.slice(11, 19) + ' UTC'
+          : '';
+        track.classList.add('hidden');
+      } else {
+        bar.classList.add('hidden');
+      }
+    }
+
+    async function pollRunStatus() {
+      if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+      let nextDelay = 5000;
+      if (!document.hidden) {
+        try {
+          const res = await fetch('/api/status');
+          if (res.ok) {
+            const data = await res.json();
+            const st = data.status || {};
+            renderRunStatus(st);
+            const running = Boolean(st.running);
+            nextDelay = running ? 1500 : 5000;
+            const countersKey = `${st.jobs_fetched || 0}|${st.jobs_filtered || 0}|${st.jobs_notified || 0}|${st.jobs_seeded || 0}`;
+            const finishedNow = wasRunning && !running;
+            const changedWhileRunning = running && countersKey !== lastStatusKey;
+            if (finishedNow || changedWhileRunning) {
+              if (state.activeTab === '__activity__') loadJobs();
+              if (state.activeTab === '__apps__') loadApplications(true);
+            }
+            if (finishedNow) {
+              loadConfig().catch(() => {});
+            }
+            lastStatusKey = countersKey;
+            wasRunning = running;
+          }
+        } catch (_err) {
+          nextDelay = 5000;
+        }
+      }
+      statusTimer = setTimeout(pollRunStatus, nextDelay);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollRunStatus();
+    });
+
     document.getElementById('btnRunNow').onclick = async () => {
-      const res = await fetch('/api/run-now', { method: 'POST' });
-      if (!res.ok) { showToast('No se pudo ejecutar', true); return; }
-      showToast('Búsqueda iniciada...');
-      setTimeout(() => {
-        if (state.activeTab === '__apps__') loadApplications(true);
-        if (state.activeTab === '__activity__') loadJobs();
-      }, 4500);
-      setTimeout(() => {
-        if (state.activeTab === '__apps__') loadApplications(true);
-        if (state.activeTab === '__activity__') loadJobs();
-      }, 12000);
+      const btn = document.getElementById('btnRunNow');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = 'Ejecutando…';
+      try {
+        const res = await fetch('/api/run-now', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          showToast(data.error || 'Ya hay una ejecución en curso.', true);
+          if (data.status) renderRunStatus(data.status);
+          pollRunStatus();
+          return;
+        }
+        if (!res.ok) {
+          btn.disabled = false;
+          btn.textContent = 'Ejecutar';
+          showToast(data.error || 'No se pudo ejecutar', true);
+          return;
+        }
+        showToast('Búsqueda iniciada...');
+        setTimeout(pollRunStatus, 400);
+      } catch (_err) {
+        btn.disabled = false;
+        btn.textContent = 'Ejecutar';
+        showToast('Error de red al iniciar.', true);
+      }
     };
 
-    loadConfig().catch(err => showToast(err.message, true));
+    loadConfig()
+      .catch(err => showToast(err.message, true))
+      .finally(() => pollRunStatus());
   </script>
 </body>
 </html>

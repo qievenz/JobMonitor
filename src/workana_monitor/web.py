@@ -51,6 +51,7 @@ class ConfigWebServer:
         get_current_config: Callable[[], MonitorConfig],
         on_config_updated: Callable[[MonitorConfig], None],
         on_trigger_cycle: Callable[[], None] | None = None,
+        get_status: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -59,6 +60,7 @@ class ConfigWebServer:
         self._get_current_config = get_current_config
         self._on_config_updated = on_config_updated
         self._on_trigger_cycle = on_trigger_cycle
+        self._get_status = get_status or (lambda: {"running": False, "phase": "idle"})
         self._lock = threading.RLock()
         self._server = ThreadingHTTPServer((host, port), self._build_handler())
         self._server.daemon_threads = True
@@ -146,6 +148,10 @@ class ConfigWebServer:
 
                 if path == "/api/health":
                     self._send_json(HTTPStatus.OK, {"ok": True})
+                    return
+
+                if path == "/api/status":
+                    self._send_json(HTTPStatus.OK, {"status": owner._get_status()})
                     return
 
                 if path == "/api/config":
@@ -369,9 +375,24 @@ class ConfigWebServer:
                     return
 
                 if parsed.path == "/api/run-now":
+                    current_status = owner._get_status()
+                    if current_status.get("running"):
+                        self._send_json(
+                            HTTPStatus.CONFLICT,
+                            {
+                                "ok": False,
+                                "running": True,
+                                "error": "Ya hay una ejecución en curso.",
+                                "status": current_status,
+                            },
+                        )
+                        return
                     if owner._on_trigger_cycle is not None:
                         owner._on_trigger_cycle()
-                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "running": True, "status": owner._get_status()},
+                    )
                     return
 
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

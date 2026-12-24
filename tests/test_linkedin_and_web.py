@@ -749,3 +749,110 @@ def test_linkedin_detail_enrichment_filters_hidden_remote_limits() -> None:
         stats2 = monitor2.run_cycle()
         assert stats2.jobs_notified == 2
         assert len([u for u in fetch_calls if "jobPosting/" in u]) == 1
+
+
+def test_web_status_endpoint_run_now_conflict_and_overlap_guard() -> None:
+    from unittest.mock import MagicMock
+
+    from workana_monitor.monitor import WorkanaMonitor
+
+    status_holder = {
+        "running": True,
+        "phase": "llm",
+        "current_search": "LinkedIn .NET",
+        "current_job": "Senior .NET",
+        "searches_done": 1,
+        "searches_total": 4,
+        "jobs_fetched": 12,
+        "jobs_filtered": 8,
+        "jobs_notified": 1,
+        "elapsed_seconds": 25,
+    }
+    triggered = threading.Event()
+    base_cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="LI",
+                url=build_linkedin_search_url(keywords=".net", location="Argentina", modality="remote"),
+                source="linkedin",
+                enabled=True,
+            ),
+        ),
+        filters=FilterConfig(),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=Path(":memory:"),
+        seed_on_first_run=False,
+        inter_search_delay_seconds=0.0,
+    )
+
+    with JobStorage(Path(":memory:")) as storage:
+        server = ConfigWebServer(
+            host="127.0.0.1",
+            port=0,
+            base_config=base_cfg,
+            storage=storage,
+            get_current_config=lambda: base_cfg,
+            on_config_updated=lambda _cfg: None,
+            on_trigger_cycle=triggered.set,
+            get_status=lambda: dict(status_holder),
+        )
+        server.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with httpx.Client(base_url=base_url, timeout=5.0) as client:
+                r_html = client.get("/")
+                assert "runStatusBar" in r_html.text
+                assert "pollRunStatus" in r_html.text
+
+                r_st = client.get("/api/status")
+                assert r_st.status_code == 200
+                assert r_st.json()["status"]["running"] is True
+                assert r_st.json()["status"]["phase"] == "llm"
+
+                r_conflict = client.post("/api/run-now")
+                assert r_conflict.status_code == 409
+                assert r_conflict.json()["running"] is True
+                assert not triggered.is_set()
+
+                status_holder["running"] = False
+                status_holder["phase"] = "idle"
+                r_ok = client.post("/api/run-now")
+                assert r_ok.status_code == 200
+                assert triggered.is_set()
+        finally:
+            server.stop()
+
+        # Verify monitor tracks live status and prevents overlapping run_cycle calls
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_fetch(url: str, **_: object) -> str:
+            entered.set()
+            release.wait(timeout=3.0)
+            return ""
+
+        fetcher = MagicMock()
+        fetcher.fetch.side_effect = slow_fetch
+        notifier = MagicMock()
+        monitor = WorkanaMonitor(base_cfg, storage, fetcher, notifier, sleep_fn=lambda _: None)
+
+        t = threading.Thread(target=monitor.run_cycle)
+        t.start()
+        assert entered.wait(timeout=2.0)
+        live = monitor.get_status()
+        assert live["running"] is True
+        assert live["phase"] == "fetching"
+        assert live["searches_total"] == 1
+        assert live["current_search"] == "LI"
+
+        # Overlapping call must return immediately without calling fetch again
+        overlap_stats = monitor.run_cycle()
+        assert overlap_stats.searches_ok == 0
+        assert fetcher.fetch.call_count == 1
+
+        release.set()
+        t.join(timeout=3.0)
+        after = monitor.get_status()
+        assert after["running"] is False
+        assert after["phase"] == "idle"
+        assert "1/1 búsquedas" in after["last_summary"]

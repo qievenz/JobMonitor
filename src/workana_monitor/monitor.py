@@ -4,7 +4,8 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 from .config import MonitorConfig
 from .email_tracker import EmailTracker
@@ -68,6 +69,45 @@ class WorkanaMonitor:
         self._email_tracker = email_tracker
         self._llm_filter = llm_filter
         self._consecutive_blocks = 0
+        self._cycle_lock = threading.Lock()
+        self._status_lock = threading.RLock()
+        self._started_monotonic: float | None = None
+        self._status: dict[str, Any] = {
+            "running": False,
+            "phase": "idle",
+            "current_search": "",
+            "current_source": "",
+            "current_job": "",
+            "searches_done": 0,
+            "searches_total": 0,
+            "jobs_fetched": 0,
+            "jobs_processed": 0,
+            "jobs_total_in_search": 0,
+            "jobs_filtered": 0,
+            "jobs_notified": 0,
+            "jobs_seeded": 0,
+            "started_at": "",
+            "finished_at": "",
+            "last_summary": "",
+            "elapsed_seconds": 0,
+        }
+
+    def is_running(self) -> bool:
+        with self._status_lock:
+            return bool(self._status["running"])
+
+    def get_status(self) -> dict[str, Any]:
+        with self._status_lock:
+            snapshot = dict(self._status)
+            if snapshot["running"] and self._started_monotonic is not None:
+                snapshot["elapsed_seconds"] = max(
+                    0, int(time.monotonic() - self._started_monotonic)
+                )
+            return snapshot
+
+    def _update_status(self, **fields: Any) -> None:
+        with self._status_lock:
+            self._status.update(fields)
 
     def get_config(self) -> MonitorConfig:
         with self._config_lock:
@@ -82,8 +122,66 @@ class WorkanaMonitor:
         return self._consecutive_blocks
 
     def run_cycle(self) -> CycleStats:
+        if not self._cycle_lock.acquire(blocking=False):
+            logger.info("Skipping overlapping run_cycle call because another cycle is already running.")
+            return CycleStats()
+
         config = self.get_config()
         stats = CycleStats()
+        self._started_monotonic = time.monotonic()
+        self._update_status(
+            running=True,
+            phase="starting",
+            current_search="",
+            current_source="",
+            current_job="",
+            searches_done=0,
+            searches_total=len(config.searches),
+            jobs_fetched=0,
+            jobs_processed=0,
+            jobs_total_in_search=0,
+            jobs_filtered=0,
+            jobs_notified=0,
+            jobs_seeded=0,
+            started_at=datetime.now(timezone.utc).isoformat(),
+            elapsed_seconds=0,
+        )
+        try:
+            return self._run_cycle_locked(config, stats)
+        finally:
+            elapsed = (
+                max(0, int(time.monotonic() - self._started_monotonic))
+                if self._started_monotonic is not None
+                else 0
+            )
+            self._started_monotonic = None
+            summary = (
+                f"{stats.searches_ok}/{len(config.searches)} búsquedas · "
+                f"{stats.jobs_fetched} vistas · {stats.jobs_filtered} filtradas · "
+                f"{stats.jobs_notified} notificadas"
+                + (f" · {stats.jobs_seeded} seed" if stats.jobs_seeded else "")
+                + f" ({elapsed}s)"
+            )
+            self._update_status(
+                running=False,
+                phase="idle",
+                current_search="",
+                current_source="",
+                current_job="",
+                searches_done=len(config.searches)
+                if stats.searches_ok + stats.searches_blocked + stats.searches_failed >= len(config.searches)
+                else self._status.get("searches_done", 0),
+                jobs_fetched=stats.jobs_fetched,
+                jobs_filtered=stats.jobs_filtered,
+                jobs_notified=stats.jobs_notified,
+                jobs_seeded=stats.jobs_seeded,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                elapsed_seconds=elapsed,
+                last_summary=summary,
+            )
+            self._cycle_lock.release()
+
+    def _run_cycle_locked(self, config: MonitorConfig, stats: CycleStats) -> CycleStats:
         seed_sources: set[str] = set()
         if not self._dry_run and config.seed_on_first_run:
             for search in config.searches:
@@ -107,6 +205,15 @@ class WorkanaMonitor:
             if idx > 0 and config.inter_search_delay_seconds > 0:
                 self._sleep(config.inter_search_delay_seconds)
 
+            self._update_status(
+                phase="fetching",
+                current_search=search.name,
+                current_source=search.source,
+                current_job="",
+                searches_done=idx,
+                jobs_processed=0,
+                jobs_total_in_search=0,
+            )
             is_seed_search = search.source in seed_sources
             logger.info("Checking search %r (source=%s)", search.name, search.source)
             try:
@@ -150,6 +257,11 @@ class WorkanaMonitor:
 
             stats.searches_ok += 1
             stats.jobs_fetched += len(jobs)
+            self._update_status(
+                phase="filtering",
+                jobs_fetched=stats.jobs_fetched,
+                jobs_total_in_search=len(jobs),
+            )
             if is_seed_search:
                 seeded_sources_ok.add(search.source)
                 seeded_searches_ok += 1
@@ -161,7 +273,14 @@ class WorkanaMonitor:
             )
 
             effective_filters = config.effective_filters(search)
-            for job in jobs:
+            for job_idx, job in enumerate(jobs, start=1):
+                self._update_status(
+                    jobs_processed=job_idx,
+                    current_job=job.title,
+                    jobs_filtered=stats.jobs_filtered,
+                    jobs_notified=stats.jobs_notified,
+                    jobs_seeded=stats.jobs_seeded,
+                )
                 if job.slug in cycle_seen_slugs:
                     continue
                 cycle_seen_slugs.add(job.slug)
@@ -216,6 +335,7 @@ class WorkanaMonitor:
                 ):
                     job_id = extract_linkedin_job_id(job.slug) or extract_linkedin_job_id(job.url)
                     if job_id:
+                        self._update_status(phase="linkedin_detail", current_job=job.title)
                         detail_url = build_linkedin_job_detail_url(job_id)
                         if config.inter_search_delay_seconds > 0:
                             self._sleep(min(config.inter_search_delay_seconds, 1.5))
@@ -274,6 +394,7 @@ class WorkanaMonitor:
                 llm_score: int | None = None
                 llm_summary = ""
                 if self._llm_filter is not None and self._llm_filter.is_enabled:
+                    self._update_status(phase="llm", current_job=job.title)
                     verdict = self._llm_filter.evaluate(job)
                     if verdict is None:
                         if not config.ollama.fail_open:
@@ -358,6 +479,7 @@ class WorkanaMonitor:
                 if self._notifier.send_html(message):
                     self._storage.mark_notified(job.slug)
                     stats.jobs_notified += 1
+                    self._update_status(jobs_notified=stats.jobs_notified)
                     logger.info(
                         "Notified source=%s job=%s bids=%s matches=%s",
                         job.source,
@@ -372,6 +494,8 @@ class WorkanaMonitor:
                         job.slug,
                         job.source,
                     )
+
+            self._update_status(searches_done=idx + 1, phase="filtering")
 
         if seeded_sources_ok:
             ordered_sources = tuple(sorted(seeded_sources_ok))
@@ -410,6 +534,7 @@ class WorkanaMonitor:
             self._consecutive_blocks = 0
 
         if not self._dry_run and self._email_tracker is not None:
+            self._update_status(phase="email", current_search="", current_job="")
             email_stats = self._email_tracker.check_once()
             stats.emails_updated = email_stats.updated
             if email_stats.checked or email_stats.updated or email_stats.errors:
