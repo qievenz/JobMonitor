@@ -1,5 +1,6 @@
 services:
   job-monitor:
+    image: ${IMAGE_REGISTRY:-192.168.0.102:5050/qievenz}/jobmonitor:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -17,8 +18,8 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - /data:/data
-      - /data/config.yaml:/app/config.yaml:ro
+      - /jobmonitor/data:/data
+      - /jobmonitor/config.yaml:/app/config.yaml:ro
     read_only: true
     tmpfs:
       - /tmp
