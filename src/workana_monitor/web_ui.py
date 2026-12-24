@@ -52,6 +52,67 @@ WEB_UI_HTML = """<!DOCTYPE html>
     }
     .badge.ok { color: #86efac; border-color: #166534; background: #052e16; }
     .badge.warn { color: #fde68a; border-color: #854d0e; background: #422006; }
+    .badge.info { color: #7dd3fc; border-color: #0369a1; background: #082f49; }
+    .badge.danger { color: #fca5a5; border-color: #7f1d1d; background: #450a0a; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .kpi:hover, .kpi.active { border-color: var(--accent); }
+    .kpi .num { font-size: 1.3rem; font-weight: 700; display: block; }
+    .kpi .lbl { font-size: 0.72rem; color: var(--muted); }
+    button.sm { padding: 4px 8px; font-size: 0.76rem; border-radius: 6px; }
+    .quick-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    .app-card {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+    }
+    .app-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .app-card-title { font-weight: 600; font-size: 0.95rem; }
+    .app-meta { font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 60;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      width: 100%;
+      max-width: 620px;
+      max-height: 92vh;
+      overflow-y: auto;
+    }
+    .modal h3 { margin: 0 0 12px; font-size: 1.05rem; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
     .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     button {
       cursor: pointer;
@@ -218,12 +279,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
     </div>
     <div class="actions">
       <label class="poll-inline">
-        Intervalo (seg):
+        Intervalo (s):
         <input id="pollInterval" type="number" min="30" step="10" value="300" />
       </label>
-      <button id="btnRunNow" title="Ejecuta un ciclo de búsqueda inmediatamente">Ejecutar ahora</button>
-      <button id="btnReset" class="danger" title="Descarta cambios web y vuelve a config.yaml">Restaurar YAML</button>
-      <button id="btnSave" class="primary">Guardar cambios</button>
+      <button id="btnRunNow" title="Ejecuta un ciclo ahora">Ejecutar</button>
+      <button id="btnReset" class="danger" title="Vuelve a config.yaml">Restaurar</button>
+      <button id="btnSave" class="primary">Guardar</button>
     </div>
   </header>
 
@@ -231,9 +292,13 @@ WEB_UI_HTML = """<!DOCTYPE html>
     <aside>
       <div class="nav-section">Fuentes</div>
       <div id="sourceNav"></div>
-      <div class="nav-section">Monitoreo</div>
+      <div class="nav-section">Seguimiento</div>
+      <button id="navApps" class="nav-item">
+        <span>Postulaciones</span>
+        <span id="totalAppsBadge" class="nav-meta">0</span>
+      </button>
       <button id="navActivity" class="nav-item">
-        <span>Actividad reciente</span>
+        <span>Actividad</span>
         <span id="totalJobsBadge" class="nav-meta">0</span>
       </button>
     </aside>
@@ -242,9 +307,91 @@ WEB_UI_HTML = """<!DOCTYPE html>
     </main>
   </div>
 
+  <div id="appModal" class="modal-backdrop">
+    <div class="modal">
+      <h3 id="appModalTitle">Nueva postulación</h3>
+      <input type="hidden" id="m_id" />
+      <input type="hidden" id="m_slug" />
+      <div class="grid-2">
+        <div class="field">
+          <label>Puesto *</label>
+          <input id="m_title" type="text" placeholder="Senior .NET Backend" />
+        </div>
+        <div class="field">
+          <label>Empresa</label>
+          <input id="m_company" type="text" placeholder="Empresa" />
+        </div>
+        <div class="field">
+          <label>Fuente</label>
+          <select id="m_source">
+            <option value="linkedin">LinkedIn</option>
+            <option value="getonboard">Get on Board</option>
+            <option value="workana">Workana</option>
+            <option value="himalayas">Himalayas</option>
+            <option value="remoteok">Remote OK</option>
+            <option value="weworkremotely">We Work Remotely</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Estado</label>
+          <select id="m_status">
+            <option value="to_apply">Por aplicar</option>
+            <option value="applied">Aplicado</option>
+            <option value="contacted">Contacto</option>
+            <option value="interview">Entrevista</option>
+            <option value="offer">Oferta</option>
+            <option value="skipped">Descartado</option>
+            <option value="rejected">Rechazado</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>URL</label>
+        <input id="m_url" type="url" placeholder="https://..." />
+      </div>
+      <div class="field">
+        <label>Motivo</label>
+        <input id="m_reason" type="text" placeholder="Ej: presencial, stack no encaja, presupuesto bajo" />
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label>Aplicación</label>
+          <input id="m_applied_at" type="date" />
+        </div>
+        <div class="field">
+          <label>Contacto</label>
+          <input id="m_contacted_at" type="date" />
+        </div>
+        <div class="field">
+          <label>Entrevista</label>
+          <input id="m_interview_at" type="date" />
+        </div>
+      </div>
+      <div class="field">
+        <label>Notas</label>
+        <textarea id="m_notes" placeholder="Contacto, compensación, próximos pasos..."></textarea>
+      </div>
+      <div class="modal-actions">
+        <button id="m_cancel">Cancelar</button>
+        <button id="m_save" class="primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
+    const APP_STATUS_META = {
+      to_apply: { label: 'Por aplicar', cls: 'warn' },
+      applied: { label: 'Aplicado', cls: 'info' },
+      contacted: { label: 'Contacto', cls: 'info' },
+      interview: { label: 'Entrevista', cls: 'ok' },
+      offer: { label: 'Oferta', cls: 'ok' },
+      skipped: { label: 'Descartado', cls: '' },
+      rejected: { label: 'Rechazado', cls: 'danger' },
+    };
+
     const state = {
       sources: [],
       config: null,
@@ -254,6 +401,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
       jobs: [],
       jobsFilterSource: '',
       jobsFilterStatus: '',
+      applications: [],
+      appCounts: { total: 0, to_apply: 0, applied: 0, contacted: 0, interview: 0, offer: 0, skipped: 0, rejected: 0 },
+      appsFilterStatus: '',
+      appsFilterQuery: '',
     };
 
     function showToast(msg, isError = false) {
@@ -289,15 +440,29 @@ WEB_UI_HTML = """<!DOCTYPE html>
       state.config = data.config;
       state.stats = data.stats || {};
       state.hasOverride = !!data.has_override;
-      if (!state.sources.some(s => s.id === state.activeTab) && state.activeTab !== '__activity__') {
+      if (!state.sources.some(s => s.id === state.activeTab) && !['__activity__', '__apps__'].includes(state.activeTab)) {
         state.activeTab = state.sources[0]?.id || '__activity__';
       }
       document.getElementById('pollInterval').value = state.config.poll_interval_seconds || 300;
       const badge = document.getElementById('overrideBadge');
-      badge.textContent = state.hasOverride ? 'Config web activa (SQLite)' : 'Usando config.yaml';
+      badge.textContent = state.hasOverride ? 'Web activa' : 'YAML base';
       badge.className = 'badge ' + (state.hasOverride ? 'ok' : 'warn');
+      await loadApplications(false);
       renderNav();
       renderMain();
+    }
+
+    async function loadApplications(rerender = true) {
+      const params = new URLSearchParams();
+      if (state.appsFilterStatus) params.set('status', state.appsFilterStatus);
+      if (state.appsFilterQuery) params.set('q', state.appsFilterQuery);
+      const res = await fetch('/api/applications?' + params.toString());
+      if (!res.ok) return;
+      const data = await res.json();
+      state.applications = data.applications || [];
+      state.appCounts = data.counts || state.appCounts;
+      renderNav();
+      if (rerender && state.activeTab === '__apps__') renderApplications();
     }
 
     async function loadJobs() {
@@ -319,8 +484,11 @@ WEB_UI_HTML = """<!DOCTYPE html>
       let totalJobs = 0;
       Object.values(state.stats).forEach(st => { totalJobs += (st.total || 0); });
       document.getElementById('totalJobsBadge').textContent = String(totalJobs);
+      document.getElementById('totalAppsBadge').textContent = String(state.appCounts?.total || 0);
       document.getElementById('navActivity').className =
         'nav-item' + (state.activeTab === '__activity__' ? ' active' : '');
+      document.getElementById('navApps').className =
+        'nav-item' + (state.activeTab === '__apps__' ? ' active' : '');
 
       state.sources.forEach(src => {
         const count = (state.config?.searches || []).filter(s => s.source === src.id && s.enabled).length;
@@ -349,6 +517,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
         loadJobs().then(renderActivity);
         return;
       }
+      if (state.activeTab === '__apps__') {
+        loadApplications(false).then(renderApplications);
+        return;
+      }
       const src = state.sources.find(s => s.id === state.activeTab);
       if (!src) return;
       const fc = ensureSourceFilter(src.id);
@@ -360,59 +532,59 @@ WEB_UI_HTML = """<!DOCTYPE html>
       const workanaExtra = src.id === 'workana' ? `
         <div class="grid-2">
           <div class="field">
-            <label>Máximo de propuestas (max_bids)</label>
+            <label>Máx. propuestas</label>
             <input id="f_max_bids" type="number" min="0" value="${fc.max_bids ?? ''}" placeholder="Sin límite" />
           </div>
           <div class="field">
-            <label>Presupuesto mínimo USD</label>
+            <label>Presupuesto mín. (USD)</label>
             <input id="f_min_budget" type="number" min="0" value="${fc.min_budget_usd ?? ''}" placeholder="Sin mínimo" />
           </div>
           <div class="field">
-            <label>Rating mínimo cliente (0 a 5)</label>
+            <label>Rating mín. (0–5)</label>
             <input id="f_min_rating" type="number" min="0" max="5" step="0.1" value="${fc.min_client_rating ?? ''}" placeholder="Sin mínimo" />
           </div>
         </div>
         <div class="checks">
           <label class="check-label">
             <input id="f_verified_pay" type="checkbox" ${fc.require_verified_payment ? 'checked' : ''} />
-            Solo clientes con pago verificado
+            Pago verificado
           </label>
         </div>
       ` : '';
 
       const linkedinBuilder = src.id === 'linkedin' ? `
         <div class="builder-box">
-          <h3>Constructor rápido de búsqueda LinkedIn (endpoint público guest)</h3>
+          <h3>Nueva búsqueda LinkedIn</h3>
           <div class="grid-2">
             <div class="field">
-              <label>Keywords de búsqueda</label>
-              <input id="li_keywords" type="text" placeholder="Ej: .net, C# backend, kafka" />
+              <label>Keywords</label>
+              <input id="li_keywords" type="text" placeholder=".net, C#, kafka" />
             </div>
             <div class="field">
               <label>Ubicación</label>
-              <input id="li_location" type="text" value="Argentina" placeholder="Ej: Argentina, Latin America, Worldwide" />
+              <input id="li_location" type="text" value="Argentina" placeholder="Argentina, Latin America" />
             </div>
             <div class="field">
-              <label>Modalidad (f_WT)</label>
+              <label>Modalidad</label>
               <select id="li_modality">
                 <option value="remote" selected>Remoto</option>
-                <option value="remote_hybrid">Remoto o Híbrido</option>
+                <option value="remote_hybrid">Remoto / Híbrido</option>
                 <option value="hybrid">Híbrido</option>
                 <option value="onsite">Presencial</option>
                 <option value="any">Cualquiera</option>
               </select>
             </div>
             <div class="field">
-              <label>Antigüedad (f_TPR)</label>
+              <label>Antigüedad</label>
               <select id="li_time">
-                <option value="r86400" selected>Últimas 24 horas</option>
-                <option value="r604800">Última semana</option>
-                <option value="r2592000">Último mes</option>
-                <option value="">Sin filtro de fecha</option>
+                <option value="r86400" selected>24 horas</option>
+                <option value="r604800">7 días</option>
+                <option value="r2592000">30 días</option>
+                <option value="">Sin filtro</option>
               </select>
             </div>
           </div>
-          <button id="btnAddLinkedIn" class="primary">+ Agregar búsqueda LinkedIn</button>
+          <button id="btnAddLinkedIn" class="primary">+ Agregar</button>
         </div>
       ` : '';
 
@@ -434,57 +606,51 @@ WEB_UI_HTML = """<!DOCTYPE html>
 
       document.getElementById('mainContent').innerHTML = `
         <div class="card">
-          <h2>${escapeHtml(src.display_name)} — Filtros de la fuente</h2>
+          <h2>${escapeHtml(src.display_name)}</h2>
           <p class="hint">
-            Estos filtros aplican a las búsquedas de <strong>${escapeHtml(src.display_name)}</strong>.
-            Estadísticas: ${st.total} vistos · ${st.notified} notificados · ${st.filtered_out} filtrados · ${st.seeded} seed.
+            ${st.total} vistos · ${st.notified} notificados · ${st.filtered_out} filtrados · ${st.seeded} seed
           </p>
           <div class="grid-2">
             <div class="field">
-              <label>Keywords a incluir (separadas por coma)</label>
-              <textarea id="f_include">${escapeHtml(formatList(fc.include_keywords))}</textarea>
-              <small>Coincidencias destacadas en Telegram y usadas si exigís match.</small>
+              <label>Incluir keywords</label>
+              <textarea id="f_include" placeholder="c#, .net, kafka"></textarea>
             </div>
             <div class="field">
-              <label>Keywords a excluir (separadas por coma)</label>
-              <textarea id="f_exclude">${escapeHtml(formatList(fc.exclude_keywords))}</textarea>
-              <small>Descarta ofertas que contengan cualquiera de estos términos.</small>
+              <label>Excluir keywords</label>
+              <textarea id="f_exclude" placeholder="wordpress, shopify"></textarea>
             </div>
             <div class="field">
               <label>Ubicaciones permitidas</label>
               <input id="f_allowed_loc" type="text" value="${escapeHtml(formatList(fc.allowed_locations))}" placeholder="worldwide, remote, latam, argentina" />
-              <small>Vacío = permitir cualquier ubicación.</small>
             </div>
             <div class="field">
               <label>Ubicaciones excluidas</label>
               <input id="f_exclude_loc" type="text" value="${escapeHtml(formatList(fc.exclude_locations))}" placeholder="us only, europe only" />
-              <small>Solo aplica si Ubicaciones permitidas está vacío.</small>
             </div>
           </div>
           <div class="checks">
             <label class="check-label">
               <input id="f_require_remote" type="checkbox" ${fc.require_remote ? 'checked' : ''} />
-              Solo modalidad remota (require_remote)
+              Solo remoto
             </label>
             <label class="check-label">
               <input id="f_require_include" type="checkbox" ${fc.require_include_match ? 'checked' : ''} />
-              Exigir al menos una keyword de inclusión
+              Exigir keyword
             </label>
           </div>
           ${workanaExtra}
         </div>
 
         <div class="card">
-          <h2>Búsquedas de ${escapeHtml(src.display_name)}</h2>
-          <p class="hint">Activá, editá o agregá URLs de búsqueda para esta fuente. Recordá pulsar <strong>Guardar cambios</strong> arriba.</p>
+          <h2>Búsquedas</h2>
           ${linkedinBuilder}
           <div id="searchList">${searchRowsHtml}</div>
           <div class="grid-2" style="margin-top: 12px;">
-            <input id="newSearchName" type="text" placeholder="Nombre de nueva búsqueda" />
+            <input id="newSearchName" type="text" placeholder="Nombre" />
             <input id="newSearchUrl" type="url" placeholder="https://..." />
           </div>
           <div style="margin-top: 8px;">
-            <button id="btnAddSearch">+ Agregar búsqueda manual</button>
+            <button id="btnAddSearch">+ Agregar URL</button>
           </div>
         </div>
       `;
@@ -494,6 +660,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
 
     function bindSourceFormEvents(srcId) {
       const fc = ensureSourceFilter(srcId);
+      document.getElementById('f_include').value = formatList(fc.include_keywords);
+      document.getElementById('f_exclude').value = formatList(fc.exclude_keywords);
       const syncFilters = () => {
         fc.include_keywords = parseList(document.getElementById('f_include').value);
         fc.exclude_keywords = parseList(document.getElementById('f_exclude').value);
@@ -580,7 +748,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
           });
           renderNav();
           renderMain();
-          showToast('Búsqueda agregada. Pulsá Guardar cambios para aplicar.');
+          showToast('Agregada. Pulsá Guardar para aplicar.');
         });
       }
     }
@@ -592,25 +760,36 @@ WEB_UI_HTML = """<!DOCTYPE html>
       const statuses = ['', 'notified', 'filtered_out', 'seeded', 'pending'];
       const statusOptions = statuses.map(st => `<option value="${st}" ${state.jobsFilterStatus === st ? 'selected' : ''}>${st || 'Todos los estados'}</option>`).join('');
 
-      const rows = state.jobs.map(j => `
+      const rows = state.jobs.map((j, idx) => {
+        const appMeta = j.app_status ? (APP_STATUS_META[j.app_status] || { label: j.app_status, cls: '' }) : null;
+        const trackCell = appMeta
+          ? `<span class="badge ${appMeta.cls}">${escapeHtml(appMeta.label)}</span>`
+          : `<div class="quick-actions">
+              <button class="sm" data-track-idx="${idx}" data-track-status="to_apply">Por aplicar</button>
+              <button class="sm" data-track-idx="${idx}" data-track-status="applied">Aplicado</button>
+              <button class="sm danger" data-track-idx="${idx}" data-track-status="skipped">Descartar</button>
+            </div>`;
+        return `
         <tr>
           <td><span class="badge">${escapeHtml(j.source)}</span></td>
           <td><a href="${escapeHtml(j.url)}" target="_blank" rel="noopener">${escapeHtml(j.title)}</a><br><small style="color:var(--muted)">${escapeHtml(j.search_name)}</small></td>
           <td><span class="badge ${j.filter_status === 'notified' ? 'ok' : ''}">${escapeHtml(j.filter_status)}</span></td>
           <td style="white-space:nowrap;color:var(--muted)">${escapeHtml((j.first_seen_at || '').slice(0, 19).replace('T', ' '))}</td>
+          <td>${trackCell}</td>
         </tr>
-      `).join('') || '<tr><td colspan="4" style="color:var(--muted)">Sin registros aún.</td></tr>';
+      `;
+      }).join('') || '<tr><td colspan="5" style="color:var(--muted)">Sin registros aún.</td></tr>';
 
       document.getElementById('mainContent').innerHTML = `
         <div class="card">
-          <h2>Actividad reciente</h2>
+          <h2>Actividad</h2>
           <div class="grid-2" style="margin-bottom:12px;">
             <select id="actSrc">${srcOptions}</select>
             <select id="actStatus">${statusOptions}</select>
           </div>
           <div style="overflow-x:auto;">
             <table>
-              <thead><tr><th>Fuente</th><th>Oferta</th><th>Estado</th><th>Visto (UTC)</th></tr></thead>
+              <thead><tr><th>Fuente</th><th>Oferta</th><th>Estado</th><th>Visto (UTC)</th><th>Seguimiento</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -618,7 +797,194 @@ WEB_UI_HTML = """<!DOCTYPE html>
       `;
       document.getElementById('actSrc').onchange = e => { state.jobsFilterSource = e.target.value; loadJobs(); };
       document.getElementById('actStatus').onchange = e => { state.jobsFilterStatus = e.target.value; loadJobs(); };
+      document.querySelectorAll('[data-track-idx]').forEach(btn => {
+        btn.onclick = () => {
+          const j = state.jobs[Number(btn.dataset.trackIdx)];
+          const status = btn.dataset.trackStatus;
+          if (!j) return;
+          openAppModal({
+            job_slug: j.job_slug,
+            title: j.title,
+            source: j.source,
+            url: j.url,
+            status,
+            applied_at: status === 'applied' ? todayIso() : '',
+          });
+        };
+      });
     }
+
+    function todayIso() {
+      return new Date().toISOString().slice(0, 10);
+    }
+
+    function openAppModal(app = {}) {
+      document.getElementById('appModalTitle').textContent = app.id ? 'Editar postulación' : 'Nueva postulación';
+      document.getElementById('m_id').value = app.id || '';
+      document.getElementById('m_slug').value = app.job_slug || '';
+      document.getElementById('m_title').value = app.title || '';
+      document.getElementById('m_company').value = app.company || '';
+      document.getElementById('m_source').value = app.source || 'linkedin';
+      document.getElementById('m_status').value = app.status || 'to_apply';
+      document.getElementById('m_url').value = app.url || '';
+      document.getElementById('m_reason').value = app.reason || '';
+      document.getElementById('m_applied_at').value = app.applied_at || '';
+      document.getElementById('m_contacted_at').value = app.contacted_at || '';
+      document.getElementById('m_interview_at').value = app.interview_at || '';
+      document.getElementById('m_notes').value = app.notes || '';
+      document.getElementById('appModal').classList.add('open');
+    }
+
+    function closeAppModal() {
+      document.getElementById('appModal').classList.remove('open');
+    }
+
+    function renderApplications() {
+      const c = state.appCounts || {};
+      const kpis = [
+        { key: '', label: 'Todos', val: c.total || 0 },
+        { key: 'to_apply', label: 'Por aplicar', val: c.to_apply || 0 },
+        { key: 'applied', label: 'Aplicado', val: c.applied || 0 },
+        { key: 'contacted', label: 'Contacto', val: c.contacted || 0 },
+        { key: 'interview', label: 'Entrevista', val: c.interview || 0 },
+        { key: 'offer', label: 'Oferta', val: c.offer || 0 },
+        { key: 'skipped', label: 'Descartado', val: c.skipped || 0 },
+        { key: 'rejected', label: 'Rechazado', val: c.rejected || 0 },
+      ].map(k => `
+        <div class="kpi ${state.appsFilterStatus === k.key ? 'active' : ''}" data-kpi="${k.key}">
+          <span class="num">${k.val}</span>
+          <span class="lbl">${k.label}</span>
+        </div>
+      `).join('');
+
+      const cards = state.applications.map(a => {
+        const meta = APP_STATUS_META[a.status] || { label: a.status, cls: '' };
+        const dates = [
+          a.applied_at ? `Aplicado: ${escapeHtml(a.applied_at)}` : '',
+          a.contacted_at ? `Contacto: ${escapeHtml(a.contacted_at)}` : '',
+          a.interview_at ? `Entrevista: ${escapeHtml(a.interview_at)}` : '',
+        ].filter(Boolean).join(' · ');
+        const titleHtml = a.url
+          ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${escapeHtml(a.title)}</a>`
+          : escapeHtml(a.title);
+        return `
+          <div class="app-card" data-app-id="${a.id}">
+            <div class="app-card-head">
+              <div>
+                <div class="app-card-title">${titleHtml}</div>
+                <div class="app-meta">
+                  <span class="badge">${escapeHtml(a.source)}</span>
+                  ${a.company ? `<span>${escapeHtml(a.company)}</span>` : ''}
+                  ${dates ? `<span>${dates}</span>` : ''}
+                </div>
+              </div>
+              <div class="quick-actions">
+                <span class="badge ${meta.cls}">${escapeHtml(meta.label)}</span>
+                <button class="sm app-edit">Editar</button>
+                <button class="sm danger app-del">Eliminar</button>
+              </div>
+            </div>
+            ${a.reason ? `<div style="font-size:0.84rem;margin-top:4px;"><strong>Motivo:</strong> ${escapeHtml(a.reason)}</div>` : ''}
+            ${a.notes ? `<div style="font-size:0.83rem;color:var(--muted);margin-top:4px;white-space:pre-wrap;">${escapeHtml(a.notes)}</div>` : ''}
+          </div>
+        `;
+      }).join('') || '<p class="hint">Sin postulaciones para este filtro.</p>';
+
+      document.getElementById('mainContent').innerHTML = `
+        <div class="card">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+            <h2 style="margin:0;">Postulaciones</h2>
+            <button id="btnNewApp" class="primary">+ Nueva</button>
+          </div>
+          <div class="kpi-grid">${kpis}</div>
+          <div style="margin-bottom:14px;">
+            <input id="appsSearch" type="text" value="${escapeHtml(state.appsFilterQuery)}" placeholder="Buscar..." />
+          </div>
+          <div>${cards}</div>
+        </div>
+      `;
+
+      document.getElementById('btnNewApp').onclick = () => openAppModal({ status: 'to_apply', source: 'linkedin' });
+      document.querySelectorAll('[data-kpi]').forEach(el => {
+        el.onclick = () => {
+          state.appsFilterStatus = el.dataset.kpi;
+          loadApplications(true);
+        };
+      });
+      const searchEl = document.getElementById('appsSearch');
+      searchEl.onchange = () => { state.appsFilterQuery = searchEl.value.trim(); loadApplications(true); };
+      searchEl.onkeydown = e => {
+        if (e.key === 'Enter') { state.appsFilterQuery = searchEl.value.trim(); loadApplications(true); }
+      };
+
+      document.querySelectorAll('.app-card').forEach(card => {
+        const id = Number(card.dataset.appId);
+        const app = state.applications.find(x => x.id === id);
+        if (!app) return;
+        card.querySelector('.app-edit').onclick = () => openAppModal(app);
+        card.querySelector('.app-del').onclick = async () => {
+          if (!confirm(`¿Eliminar "${app.title}" del registro?`)) return;
+          const res = await fetch(`/api/applications/${id}`, { method: 'DELETE' });
+          if (!res.ok) { showToast('Error al eliminar registro', true); return; }
+          showToast('Registro eliminado.');
+          await loadApplications(true);
+        };
+      });
+    }
+
+    document.getElementById('m_status').addEventListener('change', e => {
+      const st = e.target.value;
+      if (st === 'applied' && !document.getElementById('m_applied_at').value) {
+        document.getElementById('m_applied_at').value = todayIso();
+      } else if (st === 'contacted' && !document.getElementById('m_contacted_at').value) {
+        document.getElementById('m_contacted_at').value = todayIso();
+      } else if (st === 'interview' && !document.getElementById('m_interview_at').value) {
+        document.getElementById('m_interview_at').value = todayIso();
+      }
+    });
+
+    document.getElementById('m_cancel').onclick = closeAppModal;
+    document.getElementById('appModal').onclick = e => {
+      if (e.target.id === 'appModal') closeAppModal();
+    };
+
+    document.getElementById('m_save').onclick = async () => {
+      const id = document.getElementById('m_id').value;
+      const body = {
+        job_slug: document.getElementById('m_slug').value || null,
+        title: document.getElementById('m_title').value.trim(),
+        company: document.getElementById('m_company').value.trim(),
+        source: document.getElementById('m_source').value,
+        status: document.getElementById('m_status').value,
+        url: document.getElementById('m_url').value.trim(),
+        reason: document.getElementById('m_reason').value.trim(),
+        applied_at: document.getElementById('m_applied_at').value,
+        contacted_at: document.getElementById('m_contacted_at').value,
+        interview_at: document.getElementById('m_interview_at').value,
+        notes: document.getElementById('m_notes').value.trim(),
+      };
+      if (!body.title) { showToast('El título es obligatorio', true); return; }
+      const url = id ? `/api/applications/${id}` : '/api/applications';
+      const method = id ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.error || 'Error guardando registro', true); return; }
+      closeAppModal();
+      showToast('Registro guardado.');
+      await loadApplications(false);
+      if (state.activeTab === '__apps__') renderApplications();
+      if (state.activeTab === '__activity__') await loadJobs();
+    };
+
+    document.getElementById('navApps').onclick = () => {
+      state.activeTab = '__apps__';
+      renderNav();
+      renderMain();
+    };
 
     document.getElementById('navActivity').onclick = () => {
       state.activeTab = '__activity__';

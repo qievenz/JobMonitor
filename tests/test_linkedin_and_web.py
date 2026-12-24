@@ -233,3 +233,124 @@ def test_web_server_per_source_config_persistence() -> None:
                 assert current_holder["cfg"] == base_cfg
         finally:
             server.stop()
+
+
+def test_web_server_applications_tracker_crud() -> None:
+    base_cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="LinkedIn .NET",
+                url=build_linkedin_search_url(keywords=".net", location="Argentina", modality="remote"),
+                source="linkedin",
+                enabled=True,
+            ),
+        ),
+        filters=FilterConfig(include_keywords=(".net",)),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=Path(":memory:"),
+    )
+
+    from workana_monitor.models import Job
+
+    with JobStorage(Path(":memory:")) as storage:
+        sample_job = Job(
+            slug="linkedin:987654321",
+            url="https://www.linkedin.com/jobs/view/987654321",
+            title="Senior .NET Backend",
+            budget="USD 5,000",
+            bids_count=None,
+            bids_raw="",
+            has_verified_payment=False,
+            is_hourly=False,
+            skills=(".NET", "Kafka"),
+            description="FinTech role",
+            posted_date="2026-12-24",
+            country="Argentina",
+            language="ES",
+            source="linkedin",
+            search_name="LinkedIn .NET",
+        )
+        storage.upsert_seen_job(sample_job, notified=True, filter_status="notified")
+
+        server = ConfigWebServer(
+            host="127.0.0.1",
+            port=0,
+            base_config=base_cfg,
+            storage=storage,
+            get_current_config=lambda: base_cfg,
+            on_config_updated=lambda _cfg: None,
+        )
+        server.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with httpx.Client(base_url=base_url, timeout=5.0) as client:
+                # 1. Create application from discovered job
+                r_create = client.post(
+                    "/api/applications",
+                    json={
+                        "job_slug": sample_job.slug,
+                        "title": sample_job.title,
+                        "company": "FinTech AR",
+                        "source": "linkedin",
+                        "url": sample_job.url,
+                        "status": "to_apply",
+                        "notes": "Buen match con Kafka y .NET",
+                    },
+                )
+                assert r_create.status_code == 200
+                app_id = r_create.json()["application"]["id"]
+                assert r_create.json()["counts"]["to_apply"] == 1
+
+                # 2. Create manual skipped entry with reason
+                r_skip = client.post(
+                    "/api/applications",
+                    json={
+                        "title": "Dev .NET Presencial",
+                        "company": "Legacy SA",
+                        "source": "manual",
+                        "status": "skipped",
+                        "reason": "100% presencial",
+                    },
+                )
+                assert r_skip.status_code == 200
+                skip_id = r_skip.json()["application"]["id"]
+                assert r_skip.json()["counts"]["skipped"] == 1
+
+                # 3. Verify /api/jobs exposes joined app_status
+                r_jobs = client.get("/api/jobs")
+                assert r_jobs.status_code == 200
+                assert r_jobs.json()["jobs"][0]["app_status"] == "to_apply"
+
+                # 4. Reject invalid status
+                r_bad = client.put(f"/api/applications/{app_id}", json={"status": "inventado"})
+                assert r_bad.status_code == 400
+
+                # 5. Advance to interview with dates
+                r_upd = client.put(
+                    f"/api/applications/{app_id}",
+                    json={
+                        "status": "interview",
+                        "applied_at": "2026-12-24",
+                        "contacted_at": "2026-12-26",
+                        "interview_at": "2026-12-29",
+                        "notes": "Entrevista técnica con TL",
+                    },
+                )
+                assert r_upd.status_code == 200
+                assert r_upd.json()["application"]["status"] == "interview"
+                assert r_upd.json()["counts"]["interview"] == 1
+
+                # 6. Filter by status and query
+                r_list = client.get("/api/applications", params={"status": "skipped", "q": "presencial"})
+                assert r_list.status_code == 200
+                apps = r_list.json()["applications"]
+                assert len(apps) == 1
+                assert apps[0]["reason"] == "100% presencial"
+
+                # 7. Delete entry
+                r_del = client.delete(f"/api/applications/{skip_id}")
+                assert r_del.status_code == 200
+                assert r_del.json()["counts"]["skipped"] == 0
+                assert r_del.json()["counts"]["total"] == 1
+        finally:
+            server.stop()

@@ -25,6 +25,18 @@ _SOURCE_ORDER = (
     "weworkremotely",
 )
 
+VALID_APPLICATION_STATUSES = frozenset(
+    {
+        "to_apply",
+        "applied",
+        "contacted",
+        "interview",
+        "offer",
+        "skipped",
+        "rejected",
+    }
+)
+
 
 class ConfigWebServer:
     """Lightweight stdlib HTTP server exposing the per-source configuration UI and JSON API."""
@@ -170,10 +182,56 @@ class ConfigWebServer:
                     )
                     return
 
+                if path == "/api/applications":
+                    qs = parse_qs(parsed.query)
+                    status = (qs.get("status") or [""])[0].strip() or None
+                    query = (qs.get("q") or [""])[0].strip() or None
+                    apps = owner._storage.list_applications(status=status, query=query)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "applications": apps,
+                            "counts": owner._storage.get_application_counts(),
+                        },
+                    )
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+            def _parse_app_id(self, path: str) -> int | None:
+                prefix = "/api/applications/"
+                if not path.startswith(prefix):
+                    return None
+                raw_id = path[len(prefix):].strip("/")
+                if not raw_id.isdigit():
+                    return None
+                return int(raw_id)
 
             def do_PUT(self) -> None:
                 parsed = urlparse(self.path)
+                app_id = self._parse_app_id(parsed.path)
+                if app_id is not None:
+                    try:
+                        body = self._read_json_body()
+                        if "status" in body and str(body["status"]).strip() not in VALID_APPLICATION_STATUSES:
+                            raise ValueError(f"Estado inválido: {body['status']!r}")
+                        updated = owner._storage.update_application(app_id, body)
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    if updated is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Application not found"})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "application": updated,
+                            "counts": owner._storage.get_application_counts(),
+                        },
+                    )
+                    return
+
                 if parsed.path != "/api/config":
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                     return
@@ -189,8 +247,58 @@ class ConfigWebServer:
                     return
                 self._send_json(HTTPStatus.OK, {"ok": True, "config": exported})
 
+            def do_DELETE(self) -> None:
+                parsed = urlparse(self.path)
+                app_id = self._parse_app_id(parsed.path)
+                if app_id is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                    return
+                deleted = owner._storage.delete_application(app_id)
+                if not deleted:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Application not found"})
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "counts": owner._storage.get_application_counts()},
+                )
+
             def do_POST(self) -> None:
                 parsed = urlparse(self.path)
+
+                if parsed.path == "/api/applications":
+                    try:
+                        body = self._read_json_body()
+                        title = str(body.get("title") or "").strip()
+                        if not title:
+                            raise ValueError("El título es obligatorio.")
+                        status = str(body.get("status") or "to_apply").strip()
+                        if status not in VALID_APPLICATION_STATUSES:
+                            raise ValueError(f"Estado inválido: {status!r}")
+                        created = owner._storage.upsert_application(
+                            job_slug=body.get("job_slug"),
+                            title=title,
+                            company=str(body.get("company") or ""),
+                            source=str(body.get("source") or "manual"),
+                            url=str(body.get("url") or ""),
+                            status=status,
+                            reason=str(body.get("reason") or ""),
+                            notes=str(body.get("notes") or ""),
+                            applied_at=str(body.get("applied_at") or ""),
+                            contacted_at=str(body.get("contacted_at") or ""),
+                            interview_at=str(body.get("interview_at") or ""),
+                        )
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "application": created,
+                            "counts": owner._storage.get_application_counts(),
+                        },
+                    )
+                    return
 
                 if parsed.path == "/api/config/reset":
                     with owner._lock:

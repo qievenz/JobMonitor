@@ -59,6 +59,25 @@ class JobStorage:
                 )
                 """
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS applications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_slug TEXT UNIQUE,
+                    title TEXT NOT NULL,
+                    company TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'to_apply',
+                    reason TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    applied_at TEXT NOT NULL DEFAULT '',
+                    contacted_at TEXT NOT NULL DEFAULT '',
+                    interview_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -275,12 +294,15 @@ class JobStorage:
         with self._lock:
             rows = self._conn.execute(
                 f"""
-                SELECT job_slug, url, title, search_name, source,
-                       first_seen_at, last_seen_at, bids_count,
-                       notified, filter_status
-                FROM jobs
-                {where_sql}
-                ORDER BY first_seen_at DESC
+                SELECT j.job_slug, j.url, j.title, j.search_name, j.source,
+                       j.first_seen_at, j.last_seen_at, j.bids_count,
+                       j.notified, j.filter_status,
+                       a.id AS app_id, a.status AS app_status,
+                       a.reason AS app_reason
+                FROM jobs j
+                LEFT JOIN applications a ON a.job_slug = j.job_slug
+                {where_sql.replace('source =', 'j.source =').replace('filter_status =', 'j.filter_status =')}
+                ORDER BY j.first_seen_at DESC
                 LIMIT ?
                 """,
                 params,
@@ -308,3 +330,190 @@ class JobStorage:
             if st in bucket:
                 bucket[st] += cnt
         return stats
+
+    def list_applications(
+        self,
+        *,
+        status: str | None = None,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if query:
+            like = f"%{query.strip()}%"
+            clauses.append("(title LIKE ? OR company LIKE ? OR reason LIKE ? OR notes LIKE ?)")
+            params.extend([like, like, like, like])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT id, job_slug, title, company, source, url,
+                       status, reason, notes,
+                       applied_at, contacted_at, interview_at, updated_at
+                FROM applications
+                {where_sql}
+                ORDER BY updated_at DESC, id DESC
+                """,
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_application_counts(self) -> dict[str, int]:
+        counts = {
+            "total": 0,
+            "to_apply": 0,
+            "applied": 0,
+            "contacted": 0,
+            "interview": 0,
+            "offer": 0,
+            "skipped": 0,
+            "rejected": 0,
+        }
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM applications GROUP BY status"
+            ).fetchall()
+        for row in rows:
+            st = str(row["status"])
+            cnt = int(row["cnt"])
+            counts["total"] += cnt
+            if st in counts:
+                counts[st] = cnt
+        return counts
+
+    def get_application(self, app_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT id, job_slug, title, company, source, url,
+                       status, reason, notes,
+                       applied_at, contacted_at, interview_at, updated_at
+                FROM applications
+                WHERE id = ?
+                """,
+                (app_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_application(
+        self,
+        *,
+        title: str,
+        company: str = "",
+        source: str = "manual",
+        url: str = "",
+        status: str = "to_apply",
+        reason: str = "",
+        notes: str = "",
+        applied_at: str = "",
+        contacted_at: str = "",
+        interview_at: str = "",
+        job_slug: str | None = None,
+    ) -> dict[str, Any]:
+        now = _utc_now_iso()
+        slug = (job_slug or "").strip() or None
+        with self._lock, self._conn:
+            if slug is not None:
+                existing = self._conn.execute(
+                    "SELECT id FROM applications WHERE job_slug = ?",
+                    (slug,),
+                ).fetchone()
+                if existing is not None:
+                    app_id = int(existing["id"])
+                    self._conn.execute(
+                        """
+                        UPDATE applications
+                        SET title = ?, company = ?, source = ?, url = ?,
+                            status = ?, reason = ?, notes = ?,
+                            applied_at = ?, contacted_at = ?, interview_at = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            title.strip(),
+                            company.strip(),
+                            source.strip() or "manual",
+                            url.strip(),
+                            status.strip() or "to_apply",
+                            reason.strip(),
+                            notes.strip(),
+                            applied_at.strip(),
+                            contacted_at.strip(),
+                            interview_at.strip(),
+                            now,
+                            app_id,
+                        ),
+                    )
+                    result = self.get_application(app_id)
+                    assert result is not None
+                    return result
+
+            cur = self._conn.execute(
+                """
+                INSERT INTO applications (
+                    job_slug, title, company, source, url,
+                    status, reason, notes,
+                    applied_at, contacted_at, interview_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    slug,
+                    title.strip(),
+                    company.strip(),
+                    source.strip() or "manual",
+                    url.strip(),
+                    status.strip() or "to_apply",
+                    reason.strip(),
+                    notes.strip(),
+                    applied_at.strip(),
+                    contacted_at.strip(),
+                    interview_at.strip(),
+                    now,
+                ),
+            )
+            app_id = int(cur.lastrowid)
+        result = self.get_application(app_id)
+        assert result is not None
+        return result
+
+    def update_application(self, app_id: int, fields: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = (
+            "title",
+            "company",
+            "source",
+            "url",
+            "status",
+            "reason",
+            "notes",
+            "applied_at",
+            "contacted_at",
+            "interview_at",
+        )
+        updates: list[str] = []
+        params: list[Any] = []
+        for key in allowed:
+            if key in fields:
+                updates.append(f"{key} = ?")
+                params.append(str(fields[key] or "").strip())
+        if not updates:
+            return self.get_application(app_id)
+        updates.append("updated_at = ?")
+        params.append(_utc_now_iso())
+        params.append(app_id)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                f"UPDATE applications SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_application(app_id)
+
+    def delete_application(self, app_id: int) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM applications WHERE id = ?", (app_id,))
+            return cur.rowcount > 0
