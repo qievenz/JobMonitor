@@ -61,16 +61,19 @@ class TelegramConfig:
 
 
 DEFAULT_OLLAMA_PROFILE = (
-    "Stack core: C# / .NET (resiliencia: Polly, Circuit Breaker, Retry, Bulkhead), "
-    "arquitecturas orientadas a eventos (Kafka, Redis), Clean Architecture, PostgreSQL, Docker/Linux. "
-    "Secundario: automatización IoT/Hardware (ESP32, ESPHome, Home Assistant), "
-    "scraping/integración de APIs (Playwright/Selenium). "
-    "Idiomas: Español (nativo), Inglés (B2+). "
-    "Modalidad buscada: 100% remoto desde Argentina (LATAM o Worldwide). "
-    "Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, "
-    "presencial o híbrido obligatorio, guardias 24x7/on-call obligatorias, "
-    "roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), "
-    "o requisitos de residencia/autorización laboral/beneficios locales en otro país."
+    "Perfil: Iván Velázquez — Senior Software Engineer (Córdoba, Argentina, autorizado a trabajar en Argentina). "
+    "Experiencia real: 10+ años en IT y backend financiero (Banco Galicia/Accenture 2014–2020, InvertirOnline 2020–2025, QiMark SaaS 2025–actualidad); "
+    "9 años en C#/.NET en producción; 2 años en PostgreSQL en producción. "
+    "Stack core: C#, .NET (.NET Core, .NET 8, ASP.NET MVC/Web API), Apache Kafka, Redis, SQL Server, PostgreSQL, "
+    "Polly (resiliencia), Clean Architecture, SOLID, TDD, Dapper, Docker/Linux, AWS (EC2), GCP, Azure, GitHub Actions, Jenkins. "
+    "Secundario/complementario: Python, Node.js/Nest.js, React, TypeScript, Angular, MongoDB, Playwright/Selenium, ESP32/ESPHome/Home Assistant. "
+    "NO usado en producción: Datadog. "
+    "Educación: Ing. en Sistemas (UTN, en curso, 60% aprobado — sin título universitario completo). "
+    "Idiomas: Español (nativo), Inglés (B2 oral / C1 escrito). "
+    "Modalidad buscada: 100% remoto desde Argentina (Argentina, LATAM o Worldwide). Referencia local: ~ARS 6M brutos/mes. "
+    "Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial o híbrido obligatorio, "
+    "guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), "
+    "título universitario completo estrictamente excluyente, o beneficios/requisitos fiscales locales en otro país."
 )
 
 
@@ -458,6 +461,20 @@ def search_config_to_dict(sc: SearchConfig) -> dict[str, Any]:
     }
 
 
+def ollama_config_to_dict(oc: OllamaConfig) -> dict[str, Any]:
+    return {
+        "enabled": oc.enabled,
+        "url": oc.url,
+        "model": oc.model,
+        "timeout_seconds": oc.timeout_seconds,
+        "min_score": oc.min_score,
+        "fail_open": oc.fail_open,
+        "max_description_chars": oc.max_description_chars,
+        "num_ctx": oc.num_ctx,
+        "profile": oc.profile,
+    }
+
+
 def export_web_config(config: MonitorConfig) -> dict[str, Any]:
     all_searches = config.configured_searches()
     effective_source_filters: dict[str, FilterConfig] = {}
@@ -489,6 +506,7 @@ def export_web_config(config: MonitorConfig) -> dict[str, Any]:
             src: filter_config_to_dict(fc)
             for src, fc in effective_source_filters.items()
         },
+        "ollama": ollama_config_to_dict(config.ollama),
         "searches": serialized_searches,
     }
 
@@ -575,6 +593,34 @@ def apply_web_config(base: MonitorConfig, data: dict[str, Any]) -> MonitorConfig
         if poll_interval < 30:
             raise ValueError("poll_interval_seconds must be at least 30 seconds.")
 
+    ollama_cfg = base.ollama
+    if isinstance(data.get("ollama"), dict):
+        raw_ol = data["ollama"]
+        url = str(raw_ol.get("url", base.ollama.url)).strip()
+        model = str(raw_ol.get("model", base.ollama.model)).strip() or "qwen3.5:4b"
+        enabled = bool(raw_ol.get("enabled", base.ollama.enabled)) and bool(url)
+        timeout_raw = raw_ol.get("timeout_seconds", base.ollama.timeout_seconds)
+        timeout_seconds = max(10.0, float(timeout_raw)) if timeout_raw not in (None, "") else base.ollama.timeout_seconds
+        min_score_raw = raw_ol.get("min_score", base.ollama.min_score)
+        min_score = max(0, min(100, int(min_score_raw))) if min_score_raw not in (None, "") else base.ollama.min_score
+        fail_open = bool(raw_ol.get("fail_open", base.ollama.fail_open))
+        max_desc_raw = raw_ol.get("max_description_chars", base.ollama.max_description_chars)
+        max_desc = max(500, min(12000, int(max_desc_raw))) if max_desc_raw not in (None, "") else base.ollama.max_description_chars
+        num_ctx_raw = raw_ol.get("num_ctx", base.ollama.num_ctx)
+        num_ctx = max(1024, min(32768, int(num_ctx_raw))) if num_ctx_raw not in (None, "") else base.ollama.num_ctx
+        profile = str(raw_ol.get("profile", base.ollama.profile)).strip() or DEFAULT_OLLAMA_PROFILE
+        ollama_cfg = OllamaConfig(
+            enabled=enabled,
+            url=url,
+            model=model,
+            timeout_seconds=timeout_seconds,
+            min_score=min_score,
+            fail_open=fail_open,
+            max_description_chars=max_desc,
+            num_ctx=num_ctx,
+            profile=profile,
+        )
+
     return replace(
         base,
         searches=active_searches,
@@ -582,4 +628,5 @@ def apply_web_config(base: MonitorConfig, data: dict[str, Any]) -> MonitorConfig
         filters=global_filters,
         source_filters=source_filters,
         poll_interval_seconds=poll_interval,
+        ollama=ollama_cfg,
     )

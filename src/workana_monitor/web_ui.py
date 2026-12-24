@@ -424,6 +424,11 @@ WEB_UI_HTML = """<!DOCTYPE html>
         <span>Actividad</span>
         <span id="totalJobsBadge" class="nav-meta">0</span>
       </button>
+      <div class="nav-section">Inteligencia</div>
+      <button id="navOllama" class="nav-item">
+        <span>IA / Ollama</span>
+        <span id="ollamaNavBadge" class="nav-meta">OFF</span>
+      </button>
       <div class="nav-section">Fuentes</div>
       <div id="sourceNav"></div>
     </aside>
@@ -563,6 +568,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
       appsFilterStatus: '',
       appsFilterSource: '',
       appsFilterQuery: '',
+      defaultOllamaProfile: '',
+      ollamaModels: [],
       pendingReasonAction: null,
     };
 
@@ -616,8 +623,9 @@ WEB_UI_HTML = """<!DOCTYPE html>
       state.config = data.config;
       state.stats = data.stats || {};
       state.hasOverride = !!data.has_override;
+      state.defaultOllamaProfile = data.default_ollama_profile || '';
       state.dirtyConfig = false;
-      if (!state.sources.some(s => s.id === state.activeTab) && !['__activity__', '__apps__'].includes(state.activeTab)) {
+      if (!state.sources.some(s => s.id === state.activeTab) && !['__activity__', '__apps__', '__ollama__'].includes(state.activeTab)) {
         state.activeTab = '__apps__';
       }
       document.getElementById('pollInterval').value = state.config.poll_interval_seconds || 300;
@@ -688,6 +696,16 @@ WEB_UI_HTML = """<!DOCTYPE html>
         'nav-item' + (state.activeTab === '__activity__' ? ' active' : '');
       document.getElementById('navApps').className =
         'nav-item' + (state.activeTab === '__apps__' ? ' active' : '');
+      const navOl = document.getElementById('navOllama');
+      if (navOl) {
+        navOl.className = 'nav-item' + (state.activeTab === '__ollama__' ? ' active' : '');
+      }
+      const olBadge = document.getElementById('ollamaNavBadge');
+      if (olBadge) {
+        const olOn = Boolean(state.config?.ollama?.enabled && state.config?.ollama?.url);
+        olBadge.textContent = olOn ? 'ON' : 'OFF';
+        olBadge.style.color = olOn ? '#86efac' : '';
+      }
 
       state.sources.forEach(src => {
         const count = (state.config?.searches || []).filter(s => s.source === src.id && s.enabled).length;
@@ -711,6 +729,252 @@ WEB_UI_HTML = """<!DOCTYPE html>
       return state.config.source_filters[srcId];
     }
 
+    function ensureOllamaConfig() {
+      if (!state.config.ollama) {
+        state.config.ollama = {
+          enabled: false,
+          url: '',
+          model: 'qwen3.5:4b',
+          timeout_seconds: 90,
+          min_score: 50,
+          fail_open: true,
+          max_description_chars: 3500,
+          num_ctx: 4096,
+          profile: state.defaultOllamaProfile || '',
+        };
+      }
+      return state.config.ollama;
+    }
+
+    function updateProfileCounter() {
+      const ta = document.getElementById('ol_profile');
+      const el = document.getElementById('ol_profile_stats');
+      if (!ta || !el) return;
+      const chars = ta.value.length;
+      const approxTokens = Math.max(1, Math.round(chars / 4));
+      el.textContent = `${chars} chars · ~${approxTokens} tokens`;
+    }
+
+    function renderOllamaConfig() {
+      const oc = ensureOllamaConfig();
+      const modelOptions = Array.from(new Set([oc.model, ...(state.ollamaModels || [])].filter(Boolean)));
+      const optsHtml = modelOptions
+        .map(m => `<option value="${escapeHtml(m)}" ${m === oc.model ? 'selected' : ''}>${escapeHtml(m)}</option>`)
+        .join('');
+
+      document.getElementById('mainContent').innerHTML = `
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+            <h2 style="margin:0;">IA / Ollama (Capa 3)</h2>
+            <span id="ol_conn_badge" class="badge">Sin verificar</span>
+          </div>
+          <p class="hint">
+            Evaluación semántica opcional solo para ofertas nuevas que ya pasaron Capas 1 y 2.
+            Al pulsar <strong>Guardar</strong>, se aplica en vivo sin reiniciar ni redeployar.
+          </p>
+          <div class="checks" style="margin-bottom:14px;">
+            <label class="check-label">
+              <input id="ol_enabled" type="checkbox" ${oc.enabled ? 'checked' : ''} />
+              Activar evaluación con IA (Capa 3)
+            </label>
+            <label class="check-label">
+              <input id="ol_fail_open" type="checkbox" ${oc.fail_open !== false ? 'checked' : ''} />
+              Dejar pasar si Ollama no responde (fail-open)
+            </label>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>URL del servidor Ollama</label>
+              <input id="ol_url" type="url" value="${escapeHtml(oc.url || '')}" placeholder="http://192.168.0.109:11434" />
+            </div>
+            <div class="field">
+              <label>Modelo instalado</label>
+              <div style="display:flex;gap:8px;">
+                <select id="ol_model_select" style="flex:1;">${optsHtml || '<option value="qwen3.5:4b">qwen3.5:4b</option>'}</select>
+                <button id="btnCheckOllama" type="button" title="Consulta /api/tags">Probar</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Score mínimo para aceptar (0–100)</label>
+              <input id="ol_min_score" type="number" min="0" max="100" value="${oc.min_score ?? 50}" />
+            </div>
+            <div class="field">
+              <label>Timeout (segundos)</label>
+              <input id="ol_timeout" type="number" min="10" max="300" value="${oc.timeout_seconds ?? 90}" />
+            </div>
+          </div>
+          <details style="margin-top:8px;">
+            <summary style="cursor:pointer;color:var(--muted);font-size:0.84rem;">Opciones avanzadas de contexto</summary>
+            <div class="grid-2" style="margin-top:10px;">
+              <div class="field">
+                <label>Contexto (num_ctx)</label>
+                <input id="ol_num_ctx" type="number" min="1024" max="32768" step="512" value="${oc.num_ctx ?? 4096}" />
+              </div>
+              <div class="field">
+                <label>Máx. chars de descripción enviados</label>
+                <input id="ol_max_desc" type="number" min="500" max="12000" step="250" value="${oc.max_description_chars ?? 3500}" />
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+            <h2 style="margin:0;">Perfil y reglas del candidato</h2>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span id="ol_profile_stats" class="badge"></span>
+              <button id="btnResetProfile" type="button" class="sm">Cargar perfil base</button>
+            </div>
+          </div>
+          <p class="hint">
+            Texto exacto que lee el modelo para decidir si una oferta encaja. Incluí tu experiencia real, stack, idiomas, ubicación y <em>deal-breakers</em>. Mantenelo conciso para respuestas rápidas en CPU.
+          </p>
+          <div class="field">
+            <textarea id="ol_profile" rows="10" style="width:100%;font-size:0.86rem;line-height:1.5;"></textarea>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Probador rápido en vivo</h2>
+          <p class="hint">
+            Prueba los ajustes actuales (incluso antes de guardar) pegando una oferta de ejemplo.
+          </p>
+          <div class="grid-2">
+            <div class="field">
+              <label>Título de ejemplo</label>
+              <input id="ol_test_title" type="text" placeholder="Senior .NET Backend Engineer" />
+            </div>
+            <div class="field">
+              <label>Ubicación</label>
+              <input id="ol_test_loc" type="text" placeholder="Remote / LATAM" />
+            </div>
+          </div>
+          <div class="field">
+            <label>Descripción</label>
+            <textarea id="ol_test_desc" rows="4" placeholder="Pegá acá el texto de la oferta para probar qué responde Ollama..."></textarea>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <button id="btnTestOllama" type="button" class="primary">Probar evaluación</button>
+            <span id="ol_test_status" class="hint" style="margin:0;"></span>
+          </div>
+          <div id="ol_test_result" style="margin-top:12px;"></div>
+        </div>
+      `;
+
+      const profileEl = document.getElementById('ol_profile');
+      profileEl.value = oc.profile || state.defaultOllamaProfile || '';
+      updateProfileCounter();
+
+      const syncOllama = () => {
+        oc.enabled = document.getElementById('ol_enabled').checked;
+        oc.fail_open = document.getElementById('ol_fail_open').checked;
+        oc.url = document.getElementById('ol_url').value.trim();
+        oc.model = document.getElementById('ol_model_select').value.trim() || 'qwen3.5:4b';
+        oc.min_score = Number(document.getElementById('ol_min_score').value);
+        if (Number.isNaN(oc.min_score)) oc.min_score = 50;
+        oc.timeout_seconds = Number(document.getElementById('ol_timeout').value) || 90;
+        oc.num_ctx = Number(document.getElementById('ol_num_ctx').value) || 4096;
+        oc.max_description_chars = Number(document.getElementById('ol_max_desc').value) || 3500;
+        oc.profile = profileEl.value;
+        updateProfileCounter();
+        markDirty();
+        renderNav();
+      };
+
+      ['ol_enabled', 'ol_fail_open', 'ol_url', 'ol_model_select', 'ol_min_score',
+       'ol_timeout', 'ol_num_ctx', 'ol_max_desc', 'ol_profile'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', syncOllama);
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          el.addEventListener('input', syncOllama);
+        }
+      });
+
+      document.getElementById('btnResetProfile').onclick = () => {
+        if (!state.defaultOllamaProfile) return;
+        profileEl.value = state.defaultOllamaProfile;
+        syncOllama();
+        showToast('Perfil base cargado. Pulsá Guardar para aplicar.');
+      };
+
+      document.getElementById('btnCheckOllama').onclick = async () => {
+        const badge = document.getElementById('ol_conn_badge');
+        const btn = document.getElementById('btnCheckOllama');
+        const url = document.getElementById('ol_url').value.trim();
+        if (!url) { showToast('Ingresá la URL de Ollama', true); return; }
+        btn.disabled = true;
+        badge.textContent = 'Probando…';
+        badge.className = 'badge info';
+        try {
+          const res = await fetch('/api/ollama/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Error conectando');
+          state.ollamaModels = data.models || [];
+          const sel = document.getElementById('ol_model_select');
+          const cur = sel.value || oc.model;
+          const all = Array.from(new Set([...state.ollamaModels, cur].filter(Boolean)));
+          sel.innerHTML = all.map(m => `<option value="${escapeHtml(m)}" ${m === cur ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
+          badge.textContent = `Conectado · ${state.ollamaModels.length} modelo(s)`;
+          badge.className = 'badge ok';
+        } catch (err) {
+          badge.textContent = 'Sin conexión';
+          badge.className = 'badge danger';
+          showToast(err.message, true);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+
+      document.getElementById('btnTestOllama').onclick = async () => {
+        const btn = document.getElementById('btnTestOllama');
+        const stEl = document.getElementById('ol_test_status');
+        const resEl = document.getElementById('ol_test_result');
+        syncOllama();
+        const desc = document.getElementById('ol_test_desc').value.trim();
+        const title = document.getElementById('ol_test_title').value.trim();
+        const location = document.getElementById('ol_test_loc').value.trim();
+        if (!oc.url) { showToast('Ingresá la URL de Ollama', true); return; }
+        if (!title && !desc) { showToast('Ingresá al menos título o descripción', true); return; }
+        btn.disabled = true;
+        stEl.textContent = 'Consultando a Ollama…';
+        resEl.innerHTML = '';
+        try {
+          const res = await fetch('/api/ollama/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ollama: oc, job: { title, location, description: desc } }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Error en evaluación');
+          const v = data.verdict || {};
+          const cls = data.passes ? 'ok' : 'danger';
+          const label = data.passes ? 'ACEPTADA' : 'DESCARTADA';
+          const reasonsHtml = (v.reasons || []).map(r => `<li>${escapeHtml(r)}</li>`).join('');
+          stEl.textContent = `Listo en ${data.elapsed_seconds}s`;
+          resEl.innerHTML = `
+            <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--panel-2);">
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+                <span class="badge ${cls}">${label}</span>
+                <strong>${escapeHtml(String(v.score ?? 0))}/100</strong>
+                <span style="color:var(--muted);font-size:0.82rem;">(decisión modelo: ${escapeHtml(v.decision || '')}, mínimo: ${oc.min_score})</span>
+              </div>
+              ${reasonsHtml ? `<ul style="margin:6px 0 0 18px;font-size:0.86rem;">${reasonsHtml}</ul>` : ''}
+            </div>
+          `;
+        } catch (err) {
+          stEl.textContent = '';
+          resEl.innerHTML = `<div class="badge danger">${escapeHtml(err.message)}</div>`;
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+
     function renderMain() {
       if (state.activeTab === '__activity__') {
         loadJobs().then(renderActivity);
@@ -718,6 +982,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
       }
       if (state.activeTab === '__apps__') {
         loadApplications(false).then(renderApplications);
+        return;
+      }
+      if (state.activeTab === '__ollama__') {
+        renderOllamaConfig();
         return;
       }
       const src = state.sources.find(s => s.id === state.activeTab);
@@ -1417,6 +1685,13 @@ WEB_UI_HTML = """<!DOCTYPE html>
 
     document.getElementById('navActivity').onclick = () => {
       state.activeTab = '__activity__';
+      updateHeaderControls();
+      renderNav();
+      renderMain();
+    };
+
+    document.getElementById('navOllama').onclick = () => {
+      state.activeTab = '__ollama__';
       updateHeaderControls();
       renderNav();
       renderMain();

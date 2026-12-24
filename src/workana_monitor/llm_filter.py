@@ -130,6 +130,10 @@ class OllamaJobFilter:
         )
 
     @property
+    def config(self) -> OllamaConfig:
+        return self._config
+
+    @property
     def is_enabled(self) -> bool:
         return bool(self._config.enabled and self._base_url and self._config.model)
 
@@ -204,3 +208,25 @@ class OllamaJobFilter:
                 content[:200],
             )
         return verdict
+
+
+def list_ollama_models(
+    url: str,
+    *,
+    timeout_seconds: float = 5.0,
+    transport: httpx.BaseTransport | None = None,
+) -> list[str]:
+    base_url = (url or "").strip().rstrip("/")
+    if not base_url:
+        raise ValueError("La URL de Ollama es obligatoria.")
+    with httpx.Client(timeout=httpx.Timeout(timeout_seconds), transport=transport) as client:
+        response = client.get(f"{base_url}/api/tags")
+    if response.status_code != 200:
+        raise RuntimeError(f"Ollama respondió HTTP {response.status_code}")
+    data = response.json()
+    raw_models = data.get("models") if isinstance(data, dict) else []
+    names: list[str] = []
+    for entry in raw_models or []:
+        if isinstance(entry, dict) and entry.get("name"):
+            names.append(str(entry["name"]))
+    return names

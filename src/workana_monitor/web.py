@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-from .config import MonitorConfig, apply_web_config, export_web_config
+from .config import DEFAULT_OLLAMA_PROFILE, MonitorConfig, OllamaConfig, apply_web_config, export_web_config
+from .llm_filter import OllamaJobFilter, list_ollama_models
+from .models import Job
 from .sources import SOURCE_DISPLAY_NAMES, SUPPORTED_SOURCES
 from .sources.linkedin import build_linkedin_search_url
 from .storage import JobStorage
@@ -163,6 +166,7 @@ class ConfigWebServer:
                             "config": export_web_config(cfg),
                             "has_override": owner._storage.get_web_config() is not None,
                             "stats": owner._storage.get_source_stats(),
+                            "default_ollama_profile": DEFAULT_OLLAMA_PROFILE,
                             "email_status": {
                                 "enabled": cfg.email.enabled,
                                 "host": cfg.email.host,
@@ -372,6 +376,91 @@ class ConfigWebServer:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                         return
                     self._send_json(HTTPStatus.OK, {"url": url})
+                    return
+
+                if parsed.path == "/api/ollama/models":
+                    try:
+                        body = self._read_json_body()
+                        url = str(body.get("url") or "").strip()
+                        models = list_ollama_models(url)
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+                    except Exception as exc:
+                        self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": f"No se pudo conectar a Ollama: {exc}"})
+                        return
+                    self._send_json(HTTPStatus.OK, {"ok": True, "models": models})
+                    return
+
+                if parsed.path == "/api/ollama/test":
+                    try:
+                        body = self._read_json_body()
+                        raw_ol = body.get("ollama") or {}
+                        raw_job = body.get("job") or {}
+                        url = str(raw_ol.get("url") or "").strip()
+                        model = str(raw_ol.get("model") or "qwen3.5:4b").strip()
+                        if not url:
+                            raise ValueError("La URL de Ollama es obligatoria.")
+                        test_cfg = OllamaConfig(
+                            enabled=True,
+                            url=url,
+                            model=model,
+                            timeout_seconds=max(10.0, float(raw_ol.get("timeout_seconds") or 90.0)),
+                            min_score=max(0, min(100, int(raw_ol.get("min_score") if raw_ol.get("min_score") not in (None, "") else 50))),
+                            fail_open=False,
+                            max_description_chars=max(500, min(12000, int(raw_ol.get("max_description_chars") or 3500))),
+                            num_ctx=max(1024, min(32768, int(raw_ol.get("num_ctx") or 4096))),
+                            profile=str(raw_ol.get("profile") or DEFAULT_OLLAMA_PROFILE).strip(),
+                        )
+                        sample_job = Job(
+                            slug="ui-test",
+                            url="https://example.com/ui-test",
+                            title=str(raw_job.get("title") or "").strip() or "Oferta de prueba",
+                            budget=str(raw_job.get("budget") or "No especificado").strip(),
+                            bids_count=None,
+                            bids_raw="",
+                            has_verified_payment=False,
+                            is_hourly=False,
+                            skills=(),
+                            description=str(raw_job.get("description") or "").strip(),
+                            posted_date="",
+                            country=str(raw_job.get("location") or "").strip(),
+                            language="",
+                            source="linkedin",
+                            is_remote=True,
+                        )
+                    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+
+                    t0 = time.monotonic()
+                    with OllamaJobFilter(test_cfg) as flt:
+                        verdict = flt.evaluate(sample_job)
+                    elapsed = round(time.monotonic() - t0, 2)
+                    if verdict is None:
+                        self._send_json(
+                            HTTPStatus.BAD_GATEWAY,
+                            {
+                                "ok": False,
+                                "elapsed_seconds": elapsed,
+                                "error": "Ollama no devolvió un veredicto válido (revisá URL, modelo o timeout).",
+                            },
+                        )
+                        return
+                    passes = verdict.accepted and verdict.score >= test_cfg.min_score
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "elapsed_seconds": elapsed,
+                            "passes": passes,
+                            "verdict": {
+                                "decision": verdict.decision,
+                                "score": verdict.score,
+                                "reasons": list(verdict.reasons),
+                            },
+                        },
+                    )
                     return
 
                 if parsed.path == "/api/run-now":

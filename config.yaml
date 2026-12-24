@@ -222,8 +222,12 @@ ollama:
   max_description_chars: 3500
   num_ctx: 4096
   profile: |
-    Stack core: C# / .NET (resiliencia: Polly, Circuit Breaker, Retry, Bulkhead), arquitecturas orientadas a eventos (Kafka, Redis), Clean Architecture, PostgreSQL, Docker/Linux.
-    Secundario: automatización IoT/Hardware (ESP32, ESPHome, Home Assistant), scraping/integración de APIs (Playwright/Selenium).
-    Idiomas: Español (nativo), Inglés (B2+).
-    Modalidad buscada: 100% remoto desde Argentina (LATAM o Worldwide).
-    Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial o híbrido obligatorio, guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), o requisitos de residencia/autorización laboral/beneficios locales en otro país.
+    Perfil: Iván Velázquez — Senior Software Engineer (Córdoba, Argentina, autorizado a trabajar en Argentina).
+    Experiencia real: 10+ años en IT y backend financiero (Banco Galicia/Accenture 2014–2020, InvertirOnline 2020–2025, QiMark SaaS 2025–actualidad); 9 años en C#/.NET en producción; 2 años en PostgreSQL en producción.
+    Stack core: C#, .NET (.NET Core, .NET 8, ASP.NET MVC/Web API), Apache Kafka, Redis, SQL Server, PostgreSQL, Polly (resiliencia), Clean Architecture, SOLID, TDD, Dapper, Docker/Linux, AWS (EC2), GCP, Azure, GitHub Actions, Jenkins.
+    Secundario/complementario: Python, Node.js/Nest.js, React, TypeScript, Angular, MongoDB, Playwright/Selenium, ESP32/ESPHome/Home Assistant.
+    NO usado en producción: Datadog.
+    Educación: Ing. en Sistemas (UTN, en curso, 60% aprobado — sin título universitario completo).
+    Idiomas: Español (nativo), Inglés (B2 oral / C1 escrito).
+    Modalidad buscada: 100% remoto desde Argentina (Argentina, LATAM o Worldwide). Referencia local: ~ARS 6M brutos/mes.
+    Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial o híbrido obligatorio, guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), título universitario completo estrictamente excluyente, o beneficios/requisitos fiscales locales en otro país.

@@ -115,7 +115,14 @@ class WorkanaMonitor:
 
     def update_config(self, config: MonitorConfig) -> None:
         with self._config_lock:
+            old_ollama = self._config.ollama
             self._config = config
+            if self._llm_filter is not None and config.ollama != old_ollama:
+                self._llm_filter = (
+                    OllamaJobFilter(config.ollama) if config.ollama.enabled else None
+                )
+            elif self._llm_filter is None and config.ollama.enabled:
+                self._llm_filter = OllamaJobFilter(config.ollama)
 
     @property
     def consecutive_blocks(self) -> int:
@@ -393,9 +400,11 @@ class WorkanaMonitor:
 
                 llm_score: int | None = None
                 llm_summary = ""
-                if self._llm_filter is not None and self._llm_filter.is_enabled:
+                with self._config_lock:
+                    active_llm = self._llm_filter
+                if active_llm is not None and active_llm.is_enabled:
                     self._update_status(phase="llm", current_job=job.title)
-                    verdict = self._llm_filter.evaluate(job)
+                    verdict = active_llm.evaluate(job)
                     if verdict is None:
                         if not config.ollama.fail_open:
                             logger.warning(

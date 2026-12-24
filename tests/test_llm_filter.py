@@ -190,3 +190,109 @@ def test_config_yaml_loads_ollama_block() -> None:
 def test_format_job_message_with_llm_score() -> None:
     msg = format_job_message(_sample_job(), matched_keywords=(".net", "kafka"), llm_score=84, llm_summary="Buen encaje")
     assert "🤖 <b>Fit IA:</b> 84/100 — Buen encaje" in msg
+
+
+def test_ollama_web_config_roundtrip_endpoints_and_live_reload() -> None:
+    from unittest.mock import patch
+
+    from workana_monitor.config import apply_web_config, export_web_config
+    from workana_monitor.llm_filter import LlmVerdict
+    from workana_monitor.web import ConfigWebServer
+
+    base_cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="LI",
+                url="https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=.net&f_WT=2",
+                source="linkedin",
+                enabled=True,
+            ),
+        ),
+        filters=FilterConfig(),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=Path(":memory:"),
+        ollama=OllamaConfig(
+            enabled=True,
+            url="http://192.168.0.109:11434",
+            model="qwen3.5:4b",
+            min_score=50,
+            profile="Perfil inicial",
+        ),
+    )
+
+    exported = export_web_config(base_cfg)
+    assert exported["ollama"]["url"] == "http://192.168.0.109:11434"
+    assert exported["ollama"]["profile"] == "Perfil inicial"
+
+    # Backwards compatibility when legacy override lacks "ollama"
+    legacy = dict(exported)
+    legacy.pop("ollama")
+    assert apply_web_config(base_cfg, legacy).ollama == base_cfg.ollama
+
+    # Editing profile / min_score persists and hot-swaps inside monitor
+    updated_payload = dict(exported)
+    updated_payload["ollama"] = {
+        **exported["ollama"],
+        "min_score": 70,
+        "profile": "9 años C#/.NET, solo contractor USD.",
+    }
+    updated_cfg = apply_web_config(base_cfg, updated_payload)
+    assert updated_cfg.ollama.min_score == 70
+    assert updated_cfg.ollama.profile == "9 años C#/.NET, solo contractor USD."
+
+    with JobStorage(Path(":memory:")) as storage:
+        monitor = WorkanaMonitor(
+            base_cfg,
+            storage,
+            MagicMock(),
+            MagicMock(),
+            sleep_fn=lambda _: None,
+        )
+        monitor.update_config(updated_cfg)
+        assert monitor._llm_filter is not None
+        assert monitor._llm_filter.config.min_score == 70
+        assert "contractor USD" in monitor._llm_filter.config.profile
+
+        server = ConfigWebServer(
+            host="127.0.0.1",
+            port=0,
+            base_config=base_cfg,
+            storage=storage,
+            get_current_config=monitor.get_config,
+            on_config_updated=monitor.update_config,
+        )
+        server.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with httpx.Client(base_url=base_url, timeout=5.0) as client:
+                r_html = client.get("/")
+                assert "navOllama" in r_html.text
+                assert "ol_profile" in r_html.text
+                assert "btnTestOllama" in r_html.text
+
+                r_cfg = client.get("/api/config")
+                assert r_cfg.status_code == 200
+                body = r_cfg.json()
+                assert "Iván Velázquez" in body["default_ollama_profile"]
+                assert "9 años en C#/.NET" in body["default_ollama_profile"]
+
+                with patch("workana_monitor.web.list_ollama_models", return_value=["qwen3.5:4b", "qwen3.5:2b"]):
+                    r_models = client.post("/api/ollama/models", json={"url": "http://192.168.0.109:11434"})
+                    assert r_models.status_code == 200
+                    assert r_models.json()["models"] == ["qwen3.5:4b", "qwen3.5:2b"]
+
+                mocked_verdict = LlmVerdict(decision="accept", score=82, reasons=("Buen match .NET",))
+                with patch.object(OllamaJobFilter, "evaluate", return_value=mocked_verdict):
+                    r_test = client.post(
+                        "/api/ollama/test",
+                        json={
+                            "ollama": {"url": "http://192.168.0.109:11434", "model": "qwen3.5:4b", "min_score": 70},
+                            "job": {"title": "Senior .NET", "location": "LATAM", "description": "C# Kafka"},
+                        },
+                    )
+                    assert r_test.status_code == 200
+                    data = r_test.json()
+                    assert data["passes"] is True
+                    assert data["verdict"]["score"] == 82
+        finally:
+            server.stop()
