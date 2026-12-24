@@ -18,8 +18,8 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - /jobmonitor/data:/data
-      - /jobmonitor/config.yaml:/app/config.yaml:ro
+      - jobmonitor_data/data:/data
+      - jobmonitor/config.yaml:/app/config.yaml:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -35,3 +35,5 @@ services:
         
 volumes:
   periphery-keys:
+  jobmonitor_data:
+  jobmonitor:
