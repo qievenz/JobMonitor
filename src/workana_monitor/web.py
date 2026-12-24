@@ -185,13 +185,19 @@ class ConfigWebServer:
                 if path == "/api/applications":
                     qs = parse_qs(parsed.query)
                     status = (qs.get("status") or [""])[0].strip() or None
+                    source = (qs.get("source") or [""])[0].strip() or None
                     query = (qs.get("q") or [""])[0].strip() or None
-                    apps = owner._storage.list_applications(status=status, query=query)
+                    apps = owner._storage.list_applications(
+                        status=status,
+                        source=source,
+                        query=query,
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "applications": apps,
                             "counts": owner._storage.get_application_counts(),
+                            "untracked_seeded": owner._storage.count_untracked_jobs(("seeded",)),
                         },
                     )
                     return
@@ -265,6 +271,27 @@ class ConfigWebServer:
             def do_POST(self) -> None:
                 parsed = urlparse(self.path)
 
+                if parsed.path == "/api/applications/import-jobs":
+                    try:
+                        body = self._read_json_body()
+                        include_seeded = bool(body.get("include_seeded", True))
+                        imported = owner._storage.sync_jobs_to_applications(
+                            include_seeded=include_seeded
+                        )
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "imported": imported,
+                            "counts": owner._storage.get_application_counts(),
+                            "untracked_seeded": owner._storage.count_untracked_jobs(("seeded",)),
+                        },
+                    )
+                    return
+
                 if parsed.path == "/api/applications":
                     try:
                         body = self._read_json_body()
@@ -286,6 +313,11 @@ class ConfigWebServer:
                             applied_at=str(body.get("applied_at") or ""),
                             contacted_at=str(body.get("contacted_at") or ""),
                             interview_at=str(body.get("interview_at") or ""),
+                            budget=str(body.get("budget") or ""),
+                            location=str(body.get("location") or ""),
+                            modality=str(body.get("modality") or ""),
+                            matched_keywords=str(body.get("matched_keywords") or ""),
+                            posted_date=str(body.get("posted_date") or ""),
                         )
                     except (ValueError, json.JSONDecodeError) as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -296,6 +328,7 @@ class ConfigWebServer:
                             "ok": True,
                             "application": created,
                             "counts": owner._storage.get_application_counts(),
+                            "untracked_seeded": owner._storage.count_untracked_jobs(("seeded",)),
                         },
                     )
                     return

@@ -354,3 +354,255 @@ def test_web_server_applications_tracker_crud() -> None:
                 assert r_del.json()["counts"]["total"] == 1
         finally:
             server.stop()
+
+
+def test_monitor_cycle_auto_populates_applications_without_overwriting() -> None:
+    import json
+    from unittest.mock import MagicMock
+
+    from workana_monitor.monitor import WorkanaMonitor
+
+    getonboard_payload = json.dumps(
+        {
+            "data": [
+                {
+                    "id": "sr-dotnet-1",
+                    "type": "job",
+                    "links": {"public_url": "https://www.getonbrd.com/jobs/sr-dotnet-1"},
+                    "attributes": {
+                        "title": "Senior .NET Backend",
+                        "description": "<p>C# .NET Kafka PostgreSQL</p>",
+                        "remote": True,
+                        "remote_modality": "fully_remote",
+                        "remote_zone": "LATAM",
+                        "min_salary": 4500,
+                        "max_salary": 6000,
+                        "published_at": 1796053870,
+                        "company": {"data": {"id": "c1", "type": "company", "attributes": {"name": "FinCorp"}}},
+                        "tags": {"data": [{"id": "t1", "type": "tag", "attributes": {"name": "C#"}}]},
+                    },
+                },
+                {
+                    "id": "wp-dev-2",
+                    "type": "job",
+                    "links": {"public_url": "https://www.getonbrd.com/jobs/wp-dev-2"},
+                    "attributes": {
+                        "title": "WordPress Developer",
+                        "description": "<p>Elementor PHP</p>",
+                        "remote": True,
+                        "remote_modality": "fully_remote",
+                        "countries": ["Remote"],
+                        "published_at": 1796053870,
+                    },
+                },
+            ]
+        }
+    )
+
+    cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="Get on Board: .NET",
+                url="https://www.getonbrd.com/api/v0/search/jobs?query=.net",
+                source="getonboard",
+                enabled=True,
+                filters=FilterConfig(
+                    include_keywords=(".net", "kafka"),
+                    exclude_keywords=("wordpress",),
+                    require_include_match=True,
+                    require_remote=True,
+                ),
+            ),
+        ),
+        filters=FilterConfig(),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=Path(":memory:"),
+        seed_on_first_run=False,
+        inter_search_delay_seconds=0.0,
+    )
+
+    fetcher = MagicMock()
+    fetcher.fetch.return_value = getonboard_payload
+    notifier = MagicMock()
+    notifier.send_html.return_value = True
+
+    with JobStorage(Path(":memory:")) as storage:
+        monitor = WorkanaMonitor(
+            config=cfg,
+            storage=storage,
+            fetcher=fetcher,
+            notifier=notifier,
+            dry_run=False,
+        )
+        stats = monitor.run_cycle()
+        assert stats.jobs_notified == 1
+        assert stats.jobs_filtered == 1
+
+        apps = storage.list_applications()
+        assert len(apps) == 1
+        app = apps[0]
+        assert app["job_slug"] == "getonboard:sr-dotnet-1"
+        assert app["status"] == "to_apply"
+        assert app["company"] == "FinCorp"
+        assert app["budget"] == "USD 4,500 - 6,000 / mes"
+        assert app["location"] == "LATAM"
+        assert app["modality"] == "Fully Remote"
+        assert ".net" in app["matched_keywords"]
+        assert "kafka" in app["matched_keywords"]
+
+        # Simulate user marking it as applied with notes
+        storage.update_application(
+            app["id"],
+            {"status": "applied", "applied_at": "2026-12-24", "notes": "CV enviado"},
+        )
+
+        # Even if job is re-processed via pending status, user state must NEVER be overwritten
+        storage.mark_filter_status("getonboard:sr-dotnet-1", "pending")
+        storage._conn.execute(
+            "UPDATE jobs SET notified = 0 WHERE job_slug = ?",
+            ("getonboard:sr-dotnet-1",),
+        )
+        storage._conn.commit()
+        monitor.run_cycle()
+
+        after = storage.get_application(app["id"])
+        assert after is not None
+        assert after["status"] == "applied"
+        assert after["applied_at"] == "2026-12-24"
+        assert after["notes"] == "CV enviado"
+
+
+def test_legacy_db_migration_and_import_seeded_endpoint(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_file))
+    with conn:
+        conn.execute(
+            """
+            CREATE TABLE jobs (
+                job_slug TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                search_name TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'workana',
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                bids_count INTEGER,
+                notified INTEGER NOT NULL DEFAULT 0,
+                filter_status TEXT NOT NULL DEFAULT 'pending'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO jobs VALUES (
+                'linkedin:111', 'https://www.linkedin.com/jobs/view/111',
+                'Staff .NET Engineer', 'LinkedIn .NET', 'linkedin',
+                '2026-12-20T10:00:00+00:00', '2026-12-20T10:00:00+00:00',
+                NULL, 1, 'notified'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO jobs VALUES (
+                'getonboard:222', 'https://www.getonbrd.com/jobs/222',
+                'Backend C# Dev', 'GoB', 'getonboard',
+                '2026-12-19T10:00:00+00:00', '2026-12-19T10:00:00+00:00',
+                NULL, 0, 'seeded'
+            )
+            """
+        )
+    conn.close()
+
+    base_cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="LinkedIn .NET",
+                url=build_linkedin_search_url(keywords=".net", location="Argentina", modality="remote"),
+                source="linkedin",
+                enabled=True,
+            ),
+        ),
+        filters=FilterConfig(),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=db_file,
+    )
+
+    with JobStorage(db_file) as storage:
+        # notified job was auto-backfilled on init; seeded job stays untracked until requested
+        assert storage.get_application_counts()["total"] == 1
+        assert storage.count_untracked_jobs(("seeded",)) == 1
+
+        server = ConfigWebServer(
+            host="127.0.0.1",
+            port=0,
+            base_config=base_cfg,
+            storage=storage,
+            get_current_config=lambda: base_cfg,
+            on_config_updated=lambda _cfg: None,
+        )
+        server.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with httpx.Client(base_url=base_url, timeout=5.0) as client:
+                r_apps = client.get("/api/applications", params={"source": "linkedin"})
+                assert r_apps.status_code == 200
+                data = r_apps.json()
+                assert len(data["applications"]) == 1
+                assert data["applications"][0]["job_slug"] == "linkedin:111"
+                assert data["untracked_seeded"] == 1
+
+                r_imp = client.post("/api/applications/import-jobs", json={"include_seeded": True})
+                assert r_imp.status_code == 200
+                assert r_imp.json()["imported"] == 1
+                assert r_imp.json()["untracked_seeded"] == 0
+                assert r_imp.json()["counts"]["total"] == 2
+        finally:
+            server.stop()
+
+
+def test_dry_run_does_not_create_applications() -> None:
+    from unittest.mock import MagicMock
+
+    from workana_monitor.monitor import WorkanaMonitor
+
+    payload = (
+        '<div class="base-card" data-entity-urn="urn:li:jobPosting:555">'
+        '<a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/555"></a>'
+        '<h3 class="base-search-card__title">Senior .NET Engineer</h3>'
+        '<h4 class="base-search-card__subtitle">Acme</h4>'
+        '<span class="job-search-card__location">Remote</span>'
+        '</div>'
+    )
+    cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="LI",
+                url=build_linkedin_search_url(keywords=".net", location="Argentina", modality="remote"),
+                source="linkedin",
+                enabled=True,
+                filters=FilterConfig(include_keywords=(".net",), require_include_match=True),
+            ),
+        ),
+        filters=FilterConfig(),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=Path(":memory:"),
+        seed_on_first_run=False,
+    )
+    fetcher = MagicMock()
+    fetcher.fetch.return_value = payload
+    notifier = MagicMock()
+
+    with JobStorage(Path(":memory:")) as storage:
+        monitor = WorkanaMonitor(
+            config=cfg,
+            storage=storage,
+            fetcher=fetcher,
+            notifier=notifier,
+            dry_run=True,
+        )
+        stats = monitor.run_cycle()
+        assert stats.jobs_notified == 1
+        assert storage.get_application_counts()["total"] == 0

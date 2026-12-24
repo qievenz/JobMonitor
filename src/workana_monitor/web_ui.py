@@ -5,7 +5,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JobMonitor — Configuración por Fuente</title>
+  <title>JobMonitor</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -54,25 +54,54 @@ WEB_UI_HTML = """<!DOCTYPE html>
     .badge.warn { color: #fde68a; border-color: #854d0e; background: #422006; }
     .badge.info { color: #7dd3fc; border-color: #0369a1; background: #082f49; }
     .badge.danger { color: #fca5a5; border-color: #7f1d1d; background: #450a0a; }
+    .kw-tag {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #7dd3fc;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+      align-items: center;
+    }
+    .toolbar input[type="text"] { flex: 1; min-width: 200px; }
+    .toolbar select { width: auto; min-width: 160px; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); color: #fff; }
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-      gap: 10px;
-      margin-bottom: 16px;
+      grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
     }
     .kpi {
       background: var(--panel-2);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 8px 10px;
       cursor: pointer;
       transition: border-color 0.15s;
     }
     .kpi:hover, .kpi.active { border-color: var(--accent); }
-    .kpi .num { font-size: 1.3rem; font-weight: 700; display: block; }
+    .kpi .num { font-size: 1.2rem; font-weight: 700; display: block; }
     .kpi .lbl { font-size: 0.72rem; color: var(--muted); }
-    button.sm { padding: 4px 8px; font-size: 0.76rem; border-radius: 6px; }
-    .quick-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    button.sm { padding: 4px 9px; font-size: 0.76rem; border-radius: 6px; }
+    .quick-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
     .app-card {
       border: 1px solid var(--border);
       background: var(--panel-2);
@@ -83,13 +112,42 @@ WEB_UI_HTML = """<!DOCTYPE html>
     .app-card-head {
       display: flex;
       flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .app-card-title { font-weight: 600; font-size: 0.95rem; margin-bottom: 4px; }
+    .app-meta { font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .app-footer {
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 8px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(51, 65, 85, 0.55);
     }
-    .app-card-title { font-weight: 600; font-size: 0.95rem; }
-    .app-meta { font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }
+    .empty-state {
+      text-align: center;
+      padding: 24px 12px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .import-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      margin-bottom: 14px;
+      font-size: 0.84rem;
+    }
+    .hidden { display: none !important; }
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -278,20 +336,20 @@ WEB_UI_HTML = """<!DOCTYPE html>
       <span id="overrideBadge" class="badge">Cargando...</span>
     </div>
     <div class="actions">
-      <label class="poll-inline">
-        Intervalo (s):
-        <input id="pollInterval" type="number" min="30" step="10" value="300" />
-      </label>
       <button id="btnRunNow" title="Ejecuta un ciclo ahora">Ejecutar</button>
-      <button id="btnReset" class="danger" title="Vuelve a config.yaml">Restaurar</button>
-      <button id="btnSave" class="primary">Guardar</button>
+      <span id="configActions" class="actions hidden">
+        <label class="poll-inline">
+          Intervalo (s):
+          <input id="pollInterval" type="number" min="30" step="10" value="300" />
+        </label>
+        <button id="btnReset" class="danger" title="Vuelve a config.yaml">Restaurar</button>
+        <button id="btnSave" class="primary">Guardar</button>
+      </span>
     </div>
   </header>
 
   <div class="layout">
     <aside>
-      <div class="nav-section">Fuentes</div>
-      <div id="sourceNav"></div>
       <div class="nav-section">Seguimiento</div>
       <button id="navApps" class="nav-item">
         <span>Postulaciones</span>
@@ -301,6 +359,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
         <span>Actividad</span>
         <span id="totalJobsBadge" class="nav-meta">0</span>
       </button>
+      <div class="nav-section">Fuentes</div>
+      <div id="sourceNav"></div>
     </aside>
     <main id="mainContent">
       <div class="card">Cargando configuración...</div>
@@ -368,6 +428,16 @@ WEB_UI_HTML = """<!DOCTYPE html>
           <input id="m_interview_at" type="date" />
         </div>
       </div>
+      <div class="grid-2">
+        <div class="field">
+          <label>Ubicación</label>
+          <input id="m_location" type="text" placeholder="Remoto / Argentina" />
+        </div>
+        <div class="field">
+          <label>Presupuesto / Salario</label>
+          <input id="m_budget" type="text" placeholder="USD 4,000 - 5,500" />
+        </div>
+      </div>
       <div class="field">
         <label>Notas</label>
         <textarea id="m_notes" placeholder="Contacto, compensación, próximos pasos..."></textarea>
@@ -375,6 +445,26 @@ WEB_UI_HTML = """<!DOCTYPE html>
       <div class="modal-actions">
         <button id="m_cancel">Cancelar</button>
         <button id="m_save" class="primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="reasonModal" class="modal-backdrop">
+    <div class="modal" style="max-width:440px;">
+      <h3 id="reasonModalTitle">Motivo</h3>
+      <div class="chip-row" id="reasonChips">
+        <button type="button" class="chip" data-reason="Presencial">Presencial</button>
+        <button type="button" class="chip" data-reason="Stack no encaja">Stack</button>
+        <button type="button" class="chip" data-reason="Salario bajo">Salario</button>
+        <button type="button" class="chip" data-reason="Ubicación">Ubicación</button>
+        <button type="button" class="chip" data-reason="Sin respuesta">Sin respuesta</button>
+      </div>
+      <div class="field">
+        <input id="r_text" type="text" placeholder="Escribí un motivo opcional..." />
+      </div>
+      <div class="modal-actions">
+        <button id="r_cancel">Cancelar</button>
+        <button id="r_confirm" class="danger">Confirmar</button>
       </div>
     </div>
   </div>
@@ -397,14 +487,18 @@ WEB_UI_HTML = """<!DOCTYPE html>
       config: null,
       stats: {},
       hasOverride: false,
-      activeTab: 'linkedin',
+      dirtyConfig: false,
+      activeTab: '__apps__',
       jobs: [],
       jobsFilterSource: '',
       jobsFilterStatus: '',
       applications: [],
       appCounts: { total: 0, to_apply: 0, applied: 0, contacted: 0, interview: 0, offer: 0, skipped: 0, rejected: 0 },
+      untrackedSeeded: 0,
       appsFilterStatus: '',
+      appsFilterSource: '',
       appsFilterQuery: '',
+      pendingReasonAction: null,
     };
 
     function showToast(msg, isError = false) {
@@ -432,6 +526,23 @@ WEB_UI_HTML = """<!DOCTYPE html>
         .replace(/"/g, '&quot;');
     }
 
+    function safeUrl(u) {
+      const s = String(u || '').trim();
+      if (s.startsWith('https://') || s.startsWith('http://')) return escapeHtml(s);
+      return '';
+    }
+
+    function updateHeaderControls() {
+      const isConfigTab = !['__apps__', '__activity__'].includes(state.activeTab);
+      document.getElementById('configActions').classList.toggle('hidden', !isConfigTab);
+      document.getElementById('btnSave').textContent = state.dirtyConfig ? 'Guardar *' : 'Guardar';
+    }
+
+    function markDirty() {
+      state.dirtyConfig = true;
+      updateHeaderControls();
+    }
+
     async function loadConfig() {
       const res = await fetch('/api/config');
       if (!res.ok) throw new Error('Error al cargar configuración');
@@ -440,13 +551,15 @@ WEB_UI_HTML = """<!DOCTYPE html>
       state.config = data.config;
       state.stats = data.stats || {};
       state.hasOverride = !!data.has_override;
+      state.dirtyConfig = false;
       if (!state.sources.some(s => s.id === state.activeTab) && !['__activity__', '__apps__'].includes(state.activeTab)) {
-        state.activeTab = state.sources[0]?.id || '__activity__';
+        state.activeTab = '__apps__';
       }
       document.getElementById('pollInterval').value = state.config.poll_interval_seconds || 300;
       const badge = document.getElementById('overrideBadge');
       badge.textContent = state.hasOverride ? 'Web activa' : 'YAML base';
       badge.className = 'badge ' + (state.hasOverride ? 'ok' : 'warn');
+      updateHeaderControls();
       await loadApplications(false);
       renderNav();
       renderMain();
@@ -455,12 +568,14 @@ WEB_UI_HTML = """<!DOCTYPE html>
     async function loadApplications(rerender = true) {
       const params = new URLSearchParams();
       if (state.appsFilterStatus) params.set('status', state.appsFilterStatus);
+      if (state.appsFilterSource) params.set('source', state.appsFilterSource);
       if (state.appsFilterQuery) params.set('q', state.appsFilterQuery);
       const res = await fetch('/api/applications?' + params.toString());
       if (!res.ok) return;
       const data = await res.json();
       state.applications = data.applications || [];
       state.appCounts = data.counts || state.appCounts;
+      state.untrackedSeeded = Number(data.untracked_seeded || 0);
       renderNav();
       if (rerender && state.activeTab === '__apps__') renderApplications();
     }
@@ -484,7 +599,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
       let totalJobs = 0;
       Object.values(state.stats).forEach(st => { totalJobs += (st.total || 0); });
       document.getElementById('totalJobsBadge').textContent = String(totalJobs);
-      document.getElementById('totalAppsBadge').textContent = String(state.appCounts?.total || 0);
+      document.getElementById('totalAppsBadge').textContent = String(state.appCounts?.to_apply || state.appCounts?.total || 0);
       document.getElementById('navActivity').className =
         'nav-item' + (state.activeTab === '__activity__' ? ' active' : '');
       document.getElementById('navApps').className =
@@ -492,12 +607,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
 
       state.sources.forEach(src => {
         const count = (state.config?.searches || []).filter(s => s.source === src.id && s.enabled).length;
-        const notified = state.stats[src.id]?.notified || 0;
         const btn = document.createElement('button');
         btn.className = 'nav-item' + (state.activeTab === src.id ? ' active' : '');
-        btn.innerHTML = `<span>${escapeHtml(src.display_name)}</span><span class="nav-meta">${count} act · ${notified} notif</span>`;
+        btn.innerHTML = `<span>${escapeHtml(src.display_name)}</span><span class="nav-meta">${count}</span>`;
         btn.onclick = () => {
           state.activeTab = src.id;
+          updateHeaderControls();
           renderNav();
           renderMain();
         };
@@ -678,6 +793,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
           fc.min_client_rating = minR === '' ? null : Number(minR);
           fc.require_verified_payment = document.getElementById('f_verified_pay').checked;
         }
+        markDirty();
       };
 
       ['f_include', 'f_exclude', 'f_allowed_loc', 'f_exclude_loc', 'f_require_remote', 'f_require_include',
@@ -693,16 +809,20 @@ WEB_UI_HTML = """<!DOCTYPE html>
         const idx = Number(row.dataset.idx);
         row.querySelector('.s-enabled').addEventListener('change', e => {
           state.config.searches[idx].enabled = e.target.checked;
+          markDirty();
           renderNav();
         });
         row.querySelector('.s-name').addEventListener('input', e => {
           state.config.searches[idx].name = e.target.value;
+          markDirty();
         });
         row.querySelector('.s-url').addEventListener('input', e => {
           state.config.searches[idx].url = e.target.value;
+          markDirty();
         });
         row.querySelector('.s-del').addEventListener('click', () => {
           state.config.searches.splice(idx, 1);
+          markDirty();
           renderNav();
           renderMain();
         });
@@ -719,6 +839,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
           enabled: true,
           filters: null,
         });
+        markDirty();
         renderNav();
         renderMain();
       });
@@ -746,6 +867,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
             enabled: true,
             filters: null,
           });
+          markDirty();
           renderNav();
           renderMain();
           showToast('Agregada. Pulsá Guardar para aplicar.');
@@ -762,6 +884,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
 
       const rows = state.jobs.map((j, idx) => {
         const appMeta = j.app_status ? (APP_STATUS_META[j.app_status] || { label: j.app_status, cls: '' }) : null;
+        const href = safeUrl(j.url);
+        const titleHtml = href
+          ? `<a href="${href}" target="_blank" rel="noopener">${escapeHtml(j.title)}</a>`
+          : escapeHtml(j.title);
+        const subMeta = [j.company, j.modality, j.location, j.budget && j.budget !== 'No especificado' ? j.budget : '']
+          .filter(Boolean).map(escapeHtml).join(' · ');
         const trackCell = appMeta
           ? `<span class="badge ${appMeta.cls}">${escapeHtml(appMeta.label)}</span>`
           : `<div class="quick-actions">
@@ -772,9 +900,9 @@ WEB_UI_HTML = """<!DOCTYPE html>
         return `
         <tr>
           <td><span class="badge">${escapeHtml(j.source)}</span></td>
-          <td><a href="${escapeHtml(j.url)}" target="_blank" rel="noopener">${escapeHtml(j.title)}</a><br><small style="color:var(--muted)">${escapeHtml(j.search_name)}</small></td>
+          <td>${titleHtml}${subMeta ? `<br><small style="color:var(--muted)">${subMeta}</small>` : ''}</td>
           <td><span class="badge ${j.filter_status === 'notified' ? 'ok' : ''}">${escapeHtml(j.filter_status)}</span></td>
-          <td style="white-space:nowrap;color:var(--muted)">${escapeHtml((j.first_seen_at || '').slice(0, 19).replace('T', ' '))}</td>
+          <td style="white-space:nowrap;color:var(--muted)">${escapeHtml((j.first_seen_at || '').slice(0, 16).replace('T', ' '))}</td>
           <td>${trackCell}</td>
         </tr>
       `;
@@ -783,7 +911,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
       document.getElementById('mainContent').innerHTML = `
         <div class="card">
           <h2>Actividad</h2>
-          <div class="grid-2" style="margin-bottom:12px;">
+          <div class="toolbar">
             <select id="actSrc">${srcOptions}</select>
             <select id="actStatus">${statusOptions}</select>
           </div>
@@ -798,20 +926,88 @@ WEB_UI_HTML = """<!DOCTYPE html>
       document.getElementById('actSrc').onchange = e => { state.jobsFilterSource = e.target.value; loadJobs(); };
       document.getElementById('actStatus').onchange = e => { state.jobsFilterStatus = e.target.value; loadJobs(); };
       document.querySelectorAll('[data-track-idx]').forEach(btn => {
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const j = state.jobs[Number(btn.dataset.trackIdx)];
           const status = btn.dataset.trackStatus;
           if (!j) return;
-          openAppModal({
-            job_slug: j.job_slug,
-            title: j.title,
-            source: j.source,
-            url: j.url,
-            status,
-            applied_at: status === 'applied' ? todayIso() : '',
-          });
+          if (status === 'skipped') {
+            openReasonModal('Descartar oferta', async (reason) => {
+              await createAppFromJob(j, 'skipped', reason);
+            });
+            return;
+          }
+          await createAppFromJob(j, status, '');
         };
       });
+    }
+
+    async function createAppFromJob(j, status, reason) {
+      const res = await fetch('/api/applications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          job_slug: j.job_slug,
+          title: j.title,
+          company: j.company || '',
+          source: j.source,
+          url: j.url,
+          status,
+          reason: reason || '',
+          applied_at: status === 'applied' ? todayIso() : '',
+          budget: j.budget || '',
+          location: j.location || '',
+          modality: j.modality || '',
+          matched_keywords: j.matched_keywords || '',
+          posted_date: j.posted_date || '',
+        }),
+      });
+      if (!res.ok) { showToast('Error guardando', true); return; }
+      const meta = APP_STATUS_META[status] || { label: status };
+      showToast(`Movida a ${meta.label}`);
+      await loadApplications(false);
+      await loadJobs();
+    }
+
+    async function quickUpdateStatus(appId, status, reason = null) {
+      const payload = { status };
+      if (status === 'applied') payload.applied_at = todayIso();
+      if (status === 'contacted') payload.contacted_at = todayIso();
+      if (status === 'interview') payload.interview_at = todayIso();
+      if (reason !== null) payload.reason = reason;
+      const res = await fetch(`/api/applications/${appId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) { showToast('Error actualizando estado', true); return; }
+      const meta = APP_STATUS_META[status] || { label: status };
+      showToast(`Estado: ${meta.label}`);
+      await loadApplications(true);
+    }
+
+    function openReasonModal(title, onConfirm) {
+      document.getElementById('reasonModalTitle').textContent = title;
+      document.getElementById('r_text').value = '';
+      state.pendingReasonAction = onConfirm;
+      document.getElementById('reasonModal').classList.add('open');
+      setTimeout(() => document.getElementById('r_text').focus(), 20);
+    }
+
+    function closeReasonModal() {
+      state.pendingReasonAction = null;
+      document.getElementById('reasonModal').classList.remove('open');
+    }
+
+    async function importSeededJobs() {
+      const res = await fetch('/api/applications/import-jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ include_seeded: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.error || 'Error importando', true); return; }
+      showToast(`Importadas ${data.imported || 0} ofertas.`);
+      await loadApplications(true);
     }
 
     function todayIso() {
@@ -831,6 +1027,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
       document.getElementById('m_applied_at').value = app.applied_at || '';
       document.getElementById('m_contacted_at').value = app.contacted_at || '';
       document.getElementById('m_interview_at').value = app.interview_at || '';
+      document.getElementById('m_location').value = app.location || '';
+      document.getElementById('m_budget').value = app.budget && app.budget !== 'No especificado' ? app.budget : '';
       document.getElementById('m_notes').value = app.notes || '';
       document.getElementById('appModal').classList.add('open');
     }
@@ -857,53 +1055,123 @@ WEB_UI_HTML = """<!DOCTYPE html>
         </div>
       `).join('');
 
+      const srcOptions = ['<option value="">Todas las fuentes</option>']
+        .concat(state.sources.map(s => `<option value="${s.id}" ${state.appsFilterSource === s.id ? 'selected' : ''}>${escapeHtml(s.display_name)}</option>`))
+        .concat([`<option value="manual" ${state.appsFilterSource === 'manual' ? 'selected' : ''}>Manual</option>`])
+        .join('');
+
+      const importBar = state.untrackedSeeded > 0 ? `
+        <div class="import-bar">
+          <span>Hay <strong>${state.untrackedSeeded}</strong> resultados iniciales (<code>seeded</code>) sin revisar en Actividad.</span>
+          <button id="btnImportSeeded" class="sm">Traer a Postulaciones</button>
+        </div>
+      ` : '';
+
       const cards = state.applications.map(a => {
         const meta = APP_STATUS_META[a.status] || { label: a.status, cls: '' };
+        const href = safeUrl(a.url);
+        const titleHtml = href
+          ? `<a href="${href}" target="_blank" rel="noopener">${escapeHtml(a.title)}</a>`
+          : escapeHtml(a.title);
+        const metaParts = [
+          `<span class="badge">${escapeHtml(a.source)}</span>`,
+          a.company ? `<span>${escapeHtml(a.company)}</span>` : '',
+          a.modality ? `<span>${escapeHtml(a.modality)}</span>` : '',
+          a.location ? `<span>${escapeHtml(a.location)}</span>` : '',
+          (a.budget && a.budget !== 'No especificado') ? `<span><strong>${escapeHtml(a.budget)}</strong></span>` : '',
+        ].filter(Boolean).join('');
+
+        const kwTags = a.matched_keywords
+          ? a.matched_keywords.split(',').map(k => k.trim()).filter(Boolean)
+              .map(k => `<span class="kw-tag">${escapeHtml(k)}</span>`).join(' ')
+          : '';
+
         const dates = [
           a.applied_at ? `Aplicado: ${escapeHtml(a.applied_at)}` : '',
           a.contacted_at ? `Contacto: ${escapeHtml(a.contacted_at)}` : '',
           a.interview_at ? `Entrevista: ${escapeHtml(a.interview_at)}` : '',
+          (!a.applied_at && !a.contacted_at && !a.interview_at && a.posted_date) ? escapeHtml(a.posted_date) : '',
         ].filter(Boolean).join(' · ');
-        const titleHtml = a.url
-          ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${escapeHtml(a.title)}</a>`
-          : escapeHtml(a.title);
+
+        let stepBtns = '';
+        if (a.status === 'to_apply') {
+          stepBtns = `
+            <button class="sm primary app-step" data-next="applied">Aplicado</button>
+            <button class="sm danger app-reason-btn" data-next="skipped">Descartar</button>`;
+        } else if (a.status === 'applied') {
+          stepBtns = `
+            <button class="sm primary app-step" data-next="contacted">Contacto</button>
+            <button class="sm danger app-reason-btn" data-next="rejected">Rechazado</button>`;
+        } else if (a.status === 'contacted') {
+          stepBtns = `
+            <button class="sm primary app-step" data-next="interview">Entrevista</button>
+            <button class="sm danger app-reason-btn" data-next="rejected">Rechazado</button>`;
+        } else if (a.status === 'interview') {
+          stepBtns = `
+            <button class="sm primary app-step" data-next="offer">Oferta</button>
+            <button class="sm danger app-reason-btn" data-next="rejected">Rechazado</button>`;
+        } else if (a.status === 'skipped' || a.status === 'rejected') {
+          stepBtns = `<button class="sm app-step" data-next="to_apply">Reabrir</button>`;
+        }
+
         return `
           <div class="app-card" data-app-id="${a.id}">
             <div class="app-card-head">
-              <div>
+              <div style="flex:1;min-width:220px;">
                 <div class="app-card-title">${titleHtml}</div>
-                <div class="app-meta">
-                  <span class="badge">${escapeHtml(a.source)}</span>
-                  ${a.company ? `<span>${escapeHtml(a.company)}</span>` : ''}
-                  ${dates ? `<span>${dates}</span>` : ''}
-                </div>
+                <div class="app-meta">${metaParts}</div>
+                ${kwTags ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;">${kwTags}</div>` : ''}
               </div>
+              <span class="badge ${meta.cls}">${escapeHtml(meta.label)}</span>
+            </div>
+            ${a.reason ? `<div style="font-size:0.83rem;margin-top:8px;"><strong>Motivo:</strong> ${escapeHtml(a.reason)}</div>` : ''}
+            ${a.notes ? `<div style="font-size:0.82rem;color:var(--muted);margin-top:6px;white-space:pre-wrap;">${escapeHtml(a.notes)}</div>` : ''}
+            <div class="app-footer">
+              <div class="quick-actions">${stepBtns}</div>
               <div class="quick-actions">
-                <span class="badge ${meta.cls}">${escapeHtml(meta.label)}</span>
+                ${dates ? `<span style="font-size:0.75rem;color:var(--muted);margin-right:6px;">${dates}</span>` : ''}
                 <button class="sm app-edit">Editar</button>
-                <button class="sm danger app-del">Eliminar</button>
+                <button class="sm danger app-del" title="Eliminar">×</button>
               </div>
             </div>
-            ${a.reason ? `<div style="font-size:0.84rem;margin-top:4px;"><strong>Motivo:</strong> ${escapeHtml(a.reason)}</div>` : ''}
-            ${a.notes ? `<div style="font-size:0.83rem;color:var(--muted);margin-top:4px;white-space:pre-wrap;">${escapeHtml(a.notes)}</div>` : ''}
           </div>
         `;
-      }).join('') || '<p class="hint">Sin postulaciones para este filtro.</p>';
+      }).join('') || `<div class="empty-state">No hay postulaciones para este filtro.</div>`;
+
+      const hadSearchFocus = document.activeElement && document.activeElement.id === 'appsSearch';
+      const selStart = hadSearchFocus ? document.activeElement.selectionStart : null;
+      const selEnd = hadSearchFocus ? document.activeElement.selectionEnd : null;
 
       document.getElementById('mainContent').innerHTML = `
         <div class="card">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
             <h2 style="margin:0;">Postulaciones</h2>
-            <button id="btnNewApp" class="primary">+ Nueva</button>
+            <div class="actions">
+              <button id="btnRefreshApps" class="sm">Actualizar</button>
+              <button id="btnNewApp" class="primary sm">+ Nueva</button>
+            </div>
           </div>
+          ${importBar}
           <div class="kpi-grid">${kpis}</div>
-          <div style="margin-bottom:14px;">
-            <input id="appsSearch" type="text" value="${escapeHtml(state.appsFilterQuery)}" placeholder="Buscar..." />
+          <div class="toolbar">
+            <input id="appsSearch" type="text" value="${escapeHtml(state.appsFilterQuery)}" placeholder="Buscar por puesto, empresa, keyword, ubicación o motivo..." />
+            <select id="appsSource">${srcOptions}</select>
           </div>
           <div>${cards}</div>
         </div>
       `;
 
+      const searchEl = document.getElementById('appsSearch');
+      if (hadSearchFocus && searchEl) {
+        searchEl.focus();
+        if (selStart !== null && selEnd !== null) {
+          searchEl.setSelectionRange(selStart, selEnd);
+        }
+      }
+
+      const btnImport = document.getElementById('btnImportSeeded');
+      if (btnImport) btnImport.onclick = importSeededJobs;
+      document.getElementById('btnRefreshApps').onclick = () => loadApplications(true);
       document.getElementById('btnNewApp').onclick = () => openAppModal({ status: 'to_apply', source: 'linkedin' });
       document.querySelectorAll('[data-kpi]').forEach(el => {
         el.onclick = () => {
@@ -911,26 +1179,67 @@ WEB_UI_HTML = """<!DOCTYPE html>
           loadApplications(true);
         };
       });
-      const searchEl = document.getElementById('appsSearch');
-      searchEl.onchange = () => { state.appsFilterQuery = searchEl.value.trim(); loadApplications(true); };
+      document.getElementById('appsSource').onchange = e => {
+        state.appsFilterSource = e.target.value;
+        loadApplications(true);
+      };
+      searchEl.oninput = () => {
+        clearTimeout(renderApplications._dt);
+        renderApplications._dt = setTimeout(() => {
+          state.appsFilterQuery = searchEl.value.trim();
+          loadApplications(true);
+        }, 250);
+      };
       searchEl.onkeydown = e => {
-        if (e.key === 'Enter') { state.appsFilterQuery = searchEl.value.trim(); loadApplications(true); }
+        if (e.key === 'Enter') {
+          clearTimeout(renderApplications._dt);
+          state.appsFilterQuery = searchEl.value.trim();
+          loadApplications(true);
+        }
       };
 
       document.querySelectorAll('.app-card').forEach(card => {
         const id = Number(card.dataset.appId);
         const app = state.applications.find(x => x.id === id);
         if (!app) return;
+        card.querySelectorAll('.app-step').forEach(btn => {
+          btn.onclick = () => quickUpdateStatus(id, btn.dataset.next);
+        });
+        card.querySelectorAll('.app-reason-btn').forEach(btn => {
+          btn.onclick = () => {
+            const nextStatus = btn.dataset.next;
+            const label = nextStatus === 'skipped' ? 'Descartar oferta' : 'Marcar como rechazado';
+            openReasonModal(label, async (reason) => {
+              await quickUpdateStatus(id, nextStatus, reason);
+            });
+          };
+        });
         card.querySelector('.app-edit').onclick = () => openAppModal(app);
         card.querySelector('.app-del').onclick = async () => {
-          if (!confirm(`¿Eliminar "${app.title}" del registro?`)) return;
+          if (!confirm(`¿Eliminar "${app.title}"?`)) return;
           const res = await fetch(`/api/applications/${id}`, { method: 'DELETE' });
-          if (!res.ok) { showToast('Error al eliminar registro', true); return; }
-          showToast('Registro eliminado.');
+          if (!res.ok) { showToast('Error al eliminar', true); return; }
+          showToast('Eliminada.');
           await loadApplications(true);
         };
       });
     }
+
+    document.querySelectorAll('#reasonChips .chip').forEach(chip => {
+      chip.onclick = () => {
+        document.getElementById('r_text').value = chip.dataset.reason;
+      };
+    });
+    document.getElementById('r_cancel').onclick = closeReasonModal;
+    document.getElementById('reasonModal').onclick = e => {
+      if (e.target.id === 'reasonModal') closeReasonModal();
+    };
+    document.getElementById('r_confirm').onclick = async () => {
+      const fn = state.pendingReasonAction;
+      const reason = document.getElementById('r_text').value.trim();
+      closeReasonModal();
+      if (fn) await fn(reason);
+    };
 
     document.getElementById('m_status').addEventListener('change', e => {
       const st = e.target.value;
@@ -961,6 +1270,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
         applied_at: document.getElementById('m_applied_at').value,
         contacted_at: document.getElementById('m_contacted_at').value,
         interview_at: document.getElementById('m_interview_at').value,
+        location: document.getElementById('m_location').value.trim(),
+        budget: document.getElementById('m_budget').value.trim(),
         notes: document.getElementById('m_notes').value.trim(),
       };
       if (!body.title) { showToast('El título es obligatorio', true); return; }
@@ -974,20 +1285,24 @@ WEB_UI_HTML = """<!DOCTYPE html>
       const data = await res.json();
       if (!res.ok) { showToast(data.error || 'Error guardando registro', true); return; }
       closeAppModal();
-      showToast('Registro guardado.');
+      showToast('Guardado.');
       await loadApplications(false);
       if (state.activeTab === '__apps__') renderApplications();
       if (state.activeTab === '__activity__') await loadJobs();
     };
 
+    document.getElementById('pollInterval').addEventListener('input', markDirty);
+
     document.getElementById('navApps').onclick = () => {
       state.activeTab = '__apps__';
+      updateHeaderControls();
       renderNav();
       renderMain();
     };
 
     document.getElementById('navActivity').onclick = () => {
       state.activeTab = '__activity__';
+      updateHeaderControls();
       renderNav();
       renderMain();
     };
@@ -1004,22 +1319,30 @@ WEB_UI_HTML = """<!DOCTYPE html>
         showToast(data.error || 'Error guardando configuración', true);
         return;
       }
-      showToast('Configuración guardada y aplicada al monitor.');
+      showToast('Configuración guardada.');
       await loadConfig();
     };
 
     document.getElementById('btnReset').onclick = async () => {
-      if (!confirm('¿Restaurar toda la configuración desde config.yaml?')) return;
+      if (!confirm('¿Restaurar configuración desde config.yaml?')) return;
       const res = await fetch('/api/config/reset', { method: 'POST' });
-      if (!res.ok) { showToast('Error restaurando configuración', true); return; }
-      showToast('Configuración restaurada desde config.yaml.');
+      if (!res.ok) { showToast('Error restaurando', true); return; }
+      showToast('Configuración restaurada.');
       await loadConfig();
     };
 
     document.getElementById('btnRunNow').onclick = async () => {
       const res = await fetch('/api/run-now', { method: 'POST' });
-      if (!res.ok) { showToast('No se pudo disparar el ciclo', true); return; }
-      showToast('Ciclo de búsqueda solicitado.');
+      if (!res.ok) { showToast('No se pudo ejecutar', true); return; }
+      showToast('Búsqueda iniciada...');
+      setTimeout(() => {
+        if (state.activeTab === '__apps__') loadApplications(true);
+        if (state.activeTab === '__activity__') loadJobs();
+      }, 4500);
+      setTimeout(() => {
+        if (state.activeTab === '__apps__') loadApplications(true);
+        if (state.activeTab === '__activity__') loadJobs();
+      }, 12000);
     };
 
     loadConfig().catch(err => showToast(err.message, true));

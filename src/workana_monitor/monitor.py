@@ -193,7 +193,17 @@ class WorkanaMonitor:
                     stats.jobs_notified += 1
                     continue
 
-                self._storage.upsert_seen_job(job, notified=False, filter_status="pending")
+                self._storage.upsert_seen_job(
+                    job,
+                    notified=False,
+                    filter_status="pending",
+                    matched_keywords=result.matched_include_keywords,
+                )
+                self._storage.ensure_application_from_job(
+                    job,
+                    matched_keywords=result.matched_include_keywords,
+                    status="to_apply",
+                )
                 message = format_job_message(
                     job,
                     matched_keywords=result.matched_include_keywords,

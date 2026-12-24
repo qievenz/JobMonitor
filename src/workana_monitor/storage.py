@@ -51,6 +51,18 @@ class JobStorage:
                 self._conn.execute(
                     "ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT 'workana'"
                 )
+            for col_name in (
+                "company",
+                "budget",
+                "location",
+                "modality",
+                "matched_keywords",
+                "posted_date",
+            ):
+                if col_name not in columns:
+                    self._conn.execute(
+                        f"ALTER TABLE jobs ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
+                    )
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS monitor_state (
@@ -74,10 +86,31 @@ class JobStorage:
                     applied_at TEXT NOT NULL DEFAULT '',
                     contacted_at TEXT NOT NULL DEFAULT '',
                     interview_at TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    budget TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    modality TEXT NOT NULL DEFAULT '',
+                    matched_keywords TEXT NOT NULL DEFAULT '',
+                    posted_date TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+            app_columns = {
+                str(row["name"])
+                for row in self._conn.execute("PRAGMA table_info(applications)").fetchall()
+            }
+            for col_name in (
+                "budget",
+                "location",
+                "modality",
+                "matched_keywords",
+                "posted_date",
+            ):
+                if col_name not in app_columns:
+                    self._conn.execute(
+                        f"ALTER TABLE applications ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
+                    )
+        self.sync_jobs_to_applications(include_seeded=False)
 
     def close(self) -> None:
         with self._lock:
@@ -177,9 +210,19 @@ class JobStorage:
         *,
         notified: bool = False,
         filter_status: str = "pending",
+        matched_keywords: tuple[str, ...] = (),
     ) -> bool:
-        """Insert a new job or update last_seen_at/bids_count. Returns True if newly inserted."""
+        """Insert a new job or update last_seen_at/bids_count and metadata. Returns True if newly inserted."""
         now = _utc_now_iso()
+        company = (job.company or job.author_name or "").strip()
+        budget = (job.budget or "").strip()
+        location = (job.country or "").strip()
+        modality = (job.employment_type or "").strip()
+        if not modality and job.source in {"himalayas", "remoteok", "weworkremotely", "getonboard", "linkedin"}:
+            modality = "Remote" if job.is_remote else ""
+        kw_str = ", ".join(k.strip() for k in matched_keywords if k.strip())
+        posted = (job.posted_date or "").strip()
+
         with self._lock:
             existing = self.get_job(job.slug)
             if existing is None:
@@ -189,9 +232,10 @@ class JobStorage:
                         INSERT INTO jobs (
                             job_slug, url, title, search_name, source,
                             first_seen_at, last_seen_at, bids_count,
-                            notified, filter_status
+                            notified, filter_status,
+                            company, budget, location, modality, matched_keywords, posted_date
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             job.slug,
@@ -204,6 +248,12 @@ class JobStorage:
                             job.bids_count,
                             1 if notified else 0,
                             filter_status,
+                            company,
+                            budget,
+                            location,
+                            modality,
+                            kw_str,
+                            posted,
                         ),
                     )
                 return True
@@ -212,10 +262,33 @@ class JobStorage:
                 self._conn.execute(
                     """
                     UPDATE jobs
-                    SET last_seen_at = ?, bids_count = COALESCE(?, bids_count)
+                    SET last_seen_at = ?,
+                        bids_count = COALESCE(?, bids_count),
+                        company = CASE WHEN ? != '' THEN ? ELSE company END,
+                        budget = CASE WHEN ? != '' THEN ? ELSE budget END,
+                        location = CASE WHEN ? != '' THEN ? ELSE location END,
+                        modality = CASE WHEN ? != '' THEN ? ELSE modality END,
+                        matched_keywords = CASE WHEN ? != '' THEN ? ELSE matched_keywords END,
+                        posted_date = CASE WHEN ? != '' THEN ? ELSE posted_date END
                     WHERE job_slug = ?
                     """,
-                    (now, job.bids_count, job.slug),
+                    (
+                        now,
+                        job.bids_count,
+                        company,
+                        company,
+                        budget,
+                        budget,
+                        location,
+                        location,
+                        modality,
+                        modality,
+                        kw_str,
+                        kw_str,
+                        posted,
+                        posted,
+                        job.slug,
+                    ),
                 )
             return False
 
@@ -297,6 +370,8 @@ class JobStorage:
                 SELECT j.job_slug, j.url, j.title, j.search_name, j.source,
                        j.first_seen_at, j.last_seen_at, j.bids_count,
                        j.notified, j.filter_status,
+                       j.company, j.budget, j.location, j.modality,
+                       j.matched_keywords, j.posted_date,
                        a.id AS app_id, a.status AS app_status,
                        a.reason AS app_reason
                 FROM jobs j
@@ -308,6 +383,113 @@ class JobStorage:
                 params,
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def ensure_application_from_job(
+        self,
+        job: Job,
+        *,
+        matched_keywords: tuple[str, ...] = (),
+        status: str = "to_apply",
+    ) -> bool:
+        """Create an application row for a matched job if not yet tracked. Never overwrites user state."""
+        now = _utc_now_iso()
+        company = (job.company or job.author_name or "").strip()
+        budget = (job.budget or "").strip()
+        location = (job.country or "").strip()
+        modality = (job.employment_type or "").strip()
+        if not modality and job.source in {"himalayas", "remoteok", "weworkremotely", "getonboard", "linkedin"}:
+            modality = "Remote" if job.is_remote else ""
+        kw_str = ", ".join(k.strip() for k in matched_keywords if k.strip())
+        posted = (job.posted_date or "").strip()
+
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO applications (
+                    job_slug, title, company, source, url,
+                    status, reason, notes,
+                    applied_at, contacted_at, interview_at, updated_at,
+                    budget, location, modality, matched_keywords, posted_date
+                )
+                VALUES (?, ?, ?, ?, ?, ?, '', '', '', '', '', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job.slug,
+                    job.title,
+                    company,
+                    job.source,
+                    job.url,
+                    status,
+                    now,
+                    budget,
+                    location,
+                    modality,
+                    kw_str,
+                    posted,
+                ),
+            )
+            if cur.rowcount > 0:
+                return True
+            self._conn.execute(
+                """
+                UPDATE applications
+                SET company = CASE WHEN company = '' THEN ? ELSE company END,
+                    budget = CASE WHEN budget = '' THEN ? ELSE budget END,
+                    location = CASE WHEN location = '' THEN ? ELSE location END,
+                    modality = CASE WHEN modality = '' THEN ? ELSE modality END,
+                    matched_keywords = CASE WHEN matched_keywords = '' THEN ? ELSE matched_keywords END,
+                    posted_date = CASE WHEN posted_date = '' THEN ? ELSE posted_date END
+                WHERE job_slug = ?
+                """,
+                (company, budget, location, modality, kw_str, posted, job.slug),
+            )
+            return False
+
+    def sync_jobs_to_applications(self, *, include_seeded: bool = False) -> int:
+        """Backfill accepted (and optionally seeded) jobs into applications without overwriting existing rows."""
+        statuses = ("notified", "pending", "seeded") if include_seeded else ("notified", "pending")
+        placeholders = ", ".join("?" for _ in statuses)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                f"""
+                INSERT OR IGNORE INTO applications (
+                    job_slug, title, company, source, url,
+                    status, reason, notes,
+                    applied_at, contacted_at, interview_at, updated_at,
+                    budget, location, modality, matched_keywords, posted_date
+                )
+                SELECT
+                    j.job_slug, j.title, j.company, j.source, j.url,
+                    'to_apply', '', '',
+                    '', '', '', j.first_seen_at,
+                    j.budget, j.location, j.modality, j.matched_keywords, j.posted_date
+                FROM jobs j
+                WHERE j.filter_status IN ({placeholders})
+                  AND NOT EXISTS (
+                      SELECT 1 FROM applications a WHERE a.job_slug = j.job_slug
+                  )
+                """,
+                statuses,
+            )
+            return int(cur.rowcount or 0)
+
+    def count_untracked_jobs(self, statuses: tuple[str, ...] = ("seeded",)) -> int:
+        if not statuses:
+            return 0
+        placeholders = ", ".join("?" for _ in statuses)
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM jobs j
+                WHERE j.filter_status IN ({placeholders})
+                  AND NOT EXISTS (
+                      SELECT 1 FROM applications a WHERE a.job_slug = j.job_slug
+                  )
+                """,
+                statuses,
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
 
     def get_source_stats(self) -> dict[str, dict[str, int]]:
         with self._lock:
@@ -335,6 +517,7 @@ class JobStorage:
         self,
         *,
         status: str | None = None,
+        source: str | None = None,
         query: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
@@ -342,17 +525,23 @@ class JobStorage:
         if status:
             clauses.append("status = ?")
             params.append(status)
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
         if query:
             like = f"%{query.strip()}%"
-            clauses.append("(title LIKE ? OR company LIKE ? OR reason LIKE ? OR notes LIKE ?)")
-            params.extend([like, like, like, like])
+            clauses.append(
+                "(title LIKE ? OR company LIKE ? OR reason LIKE ? OR notes LIKE ? OR matched_keywords LIKE ? OR location LIKE ?)"
+            )
+            params.extend([like, like, like, like, like, like])
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock:
             rows = self._conn.execute(
                 f"""
                 SELECT id, job_slug, title, company, source, url,
                        status, reason, notes,
-                       applied_at, contacted_at, interview_at, updated_at
+                       applied_at, contacted_at, interview_at, updated_at,
+                       budget, location, modality, matched_keywords, posted_date
                 FROM applications
                 {where_sql}
                 ORDER BY updated_at DESC, id DESC
@@ -390,7 +579,8 @@ class JobStorage:
                 """
                 SELECT id, job_slug, title, company, source, url,
                        status, reason, notes,
-                       applied_at, contacted_at, interview_at, updated_at
+                       applied_at, contacted_at, interview_at, updated_at,
+                       budget, location, modality, matched_keywords, posted_date
                 FROM applications
                 WHERE id = ?
                 """,
@@ -412,6 +602,11 @@ class JobStorage:
         contacted_at: str = "",
         interview_at: str = "",
         job_slug: str | None = None,
+        budget: str = "",
+        location: str = "",
+        modality: str = "",
+        matched_keywords: str = "",
+        posted_date: str = "",
     ) -> dict[str, Any]:
         now = _utc_now_iso()
         slug = (job_slug or "").strip() or None
@@ -429,6 +624,11 @@ class JobStorage:
                         SET title = ?, company = ?, source = ?, url = ?,
                             status = ?, reason = ?, notes = ?,
                             applied_at = ?, contacted_at = ?, interview_at = ?,
+                            budget = CASE WHEN ? != '' THEN ? ELSE budget END,
+                            location = CASE WHEN ? != '' THEN ? ELSE location END,
+                            modality = CASE WHEN ? != '' THEN ? ELSE modality END,
+                            matched_keywords = CASE WHEN ? != '' THEN ? ELSE matched_keywords END,
+                            posted_date = CASE WHEN ? != '' THEN ? ELSE posted_date END,
                             updated_at = ?
                         WHERE id = ?
                         """,
@@ -443,6 +643,16 @@ class JobStorage:
                             applied_at.strip(),
                             contacted_at.strip(),
                             interview_at.strip(),
+                            budget.strip(),
+                            budget.strip(),
+                            location.strip(),
+                            location.strip(),
+                            modality.strip(),
+                            modality.strip(),
+                            matched_keywords.strip(),
+                            matched_keywords.strip(),
+                            posted_date.strip(),
+                            posted_date.strip(),
                             now,
                             app_id,
                         ),
@@ -456,9 +666,10 @@ class JobStorage:
                 INSERT INTO applications (
                     job_slug, title, company, source, url,
                     status, reason, notes,
-                    applied_at, contacted_at, interview_at, updated_at
+                    applied_at, contacted_at, interview_at, updated_at,
+                    budget, location, modality, matched_keywords, posted_date
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     slug,
@@ -473,6 +684,11 @@ class JobStorage:
                     contacted_at.strip(),
                     interview_at.strip(),
                     now,
+                    budget.strip(),
+                    location.strip(),
+                    modality.strip(),
+                    matched_keywords.strip(),
+                    posted_date.strip(),
                 ),
             )
             app_id = int(cur.lastrowid)
@@ -492,6 +708,9 @@ class JobStorage:
             "applied_at",
             "contacted_at",
             "interview_at",
+            "budget",
+            "location",
+            "modality",
         )
         updates: list[str] = []
         params: list[Any] = []
