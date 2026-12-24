@@ -210,3 +210,20 @@ email:
   mailbox: "INBOX"
   lookback_days: 7
   notify_telegram: true
+
+# Capa 3 opcional: evaluación semántica con Ollama local (se activa con enabled: true o OLLAMA_URL)
+ollama:
+  enabled: true
+  url: "http://192.168.0.109:11434"
+  model: "qwen3.5:4b"
+  timeout_seconds: 90
+  min_score: 50
+  fail_open: true
+  max_description_chars: 3500
+  num_ctx: 4096
+  profile: |
+    Stack core: C# / .NET (resiliencia: Polly, Circuit Breaker, Retry, Bulkhead), arquitecturas orientadas a eventos (Kafka, Redis), Clean Architecture, PostgreSQL, Docker/Linux.
+    Secundario: automatización IoT/Hardware (ESP32, ESPHome, Home Assistant), scraping/integración de APIs (Playwright/Selenium).
+    Idiomas: Español (nativo), Inglés (B2+).
+    Modalidad buscada: 100% remoto desde Argentina (LATAM o Worldwide).
+    Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial o híbrido obligatorio, guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), o requisitos de residencia/autorización laboral/beneficios locales en otro país.

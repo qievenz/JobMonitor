@@ -33,6 +33,8 @@ def format_job_message(
     *,
     matched_keywords: tuple[str, ...] = (),
     description_max_chars: int = 280,
+    llm_score: int | None = None,
+    llm_summary: str = "",
 ) -> str:
     safe_title = html.escape(job.title, quote=True)
     safe_url = html.escape(job.url, quote=True)
@@ -118,6 +120,10 @@ def format_job_message(
     if matched_keywords:
         kw_text = html.escape(", ".join(matched_keywords), quote=True)
         lines.append(f"⭐ <b>Coincidencias:</b> {kw_text}")
+
+    if llm_score is not None:
+        reason_suffix = f" — {html.escape(llm_summary, quote=True)}" if llm_summary else ""
+        lines.append(f"🤖 <b>Fit IA:</b> {llm_score}/100{reason_suffix}")
 
     if job.description:
         summary = html.escape(

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from .config import MonitorConfig, apply_web_config, load_config
 from .email_tracker import EmailTracker
 from .fetcher import WorkanaFetcher
+from .llm_filter import OllamaJobFilter
 from .monitor import WorkanaMonitor
 from .sources import display_source_name
 from .storage import JobStorage
@@ -198,6 +199,21 @@ def main(argv: list[str] | None = None) -> int:
                 active_config.email.notify_telegram,
             )
 
+        llm_filter = (
+            OllamaJobFilter(active_config.ollama)
+            if active_config.ollama.enabled
+            else None
+        )
+        if llm_filter is not None:
+            logger.info(
+                "Ollama Layer 3 filter enabled (url=%s, model=%s, min_score=%d, timeout=%.0fs, fail_open=%s)",
+                active_config.ollama.url,
+                active_config.ollama.model,
+                active_config.ollama.min_score,
+                active_config.ollama.timeout_seconds,
+                active_config.ollama.fail_open,
+            )
+
         monitor = WorkanaMonitor(
             config=active_config,
             storage=storage,
@@ -206,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             sleep_fn=lambda sec: stop_event.wait(timeout=sec),
             email_tracker=email_tracker,
+            llm_filter=llm_filter,
         )
 
         web_server: ConfigWebServer | None = None
@@ -262,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if web_server is not None:
                 web_server.stop()
+            if llm_filter is not None:
+                llm_filter.close()
 
     logger.info("Workana Monitor stopped cleanly.")
     return 0

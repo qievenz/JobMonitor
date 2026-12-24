@@ -60,6 +60,20 @@ class TelegramConfig:
     retry_base_seconds: float = 2.0
 
 
+DEFAULT_OLLAMA_PROFILE = (
+    "Stack core: C# / .NET (resiliencia: Polly, Circuit Breaker, Retry, Bulkhead), "
+    "arquitecturas orientadas a eventos (Kafka, Redis), Clean Architecture, PostgreSQL, Docker/Linux. "
+    "Secundario: automatización IoT/Hardware (ESP32, ESPHome, Home Assistant), "
+    "scraping/integración de APIs (Playwright/Selenium). "
+    "Idiomas: Español (nativo), Inglés (B2+). "
+    "Modalidad buscada: 100% remoto desde Argentina (LATAM o Worldwide). "
+    "Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, "
+    "presencial o híbrido obligatorio, guardias 24x7/on-call obligatorias, "
+    "roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), "
+    "o requisitos de residencia/autorización laboral/beneficios locales en otro país."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class EmailConfig:
     enabled: bool = False
@@ -70,6 +84,19 @@ class EmailConfig:
     mailbox: str = "INBOX"
     lookback_days: int = 7
     notify_telegram: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class OllamaConfig:
+    enabled: bool = False
+    url: str = ""
+    model: str = "qwen3.5:4b"
+    timeout_seconds: float = 90.0
+    min_score: int = 50
+    fail_open: bool = True
+    max_description_chars: int = 3500
+    num_ctx: int = 4096
+    profile: str = DEFAULT_OLLAMA_PROFILE
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +127,7 @@ class MonitorConfig:
     web_host: str = "0.0.0.0"
     web_port: int = 8080
     email: EmailConfig = field(default_factory=EmailConfig)
+    ollama: OllamaConfig = field(default_factory=OllamaConfig)
 
     def effective_filters(self, search: SearchConfig) -> FilterConfig:
         if search.filters is not None:
@@ -331,6 +359,37 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
         notify_telegram=email_notify_tg,
     )
 
+    ollama_raw = raw_data.get("ollama") or {}
+    ollama_url = (os.getenv("OLLAMA_URL") or str(ollama_raw.get("url", ""))).strip()
+    ollama_enabled_env = os.getenv("OLLAMA_ENABLED", "").strip().lower()
+    if ollama_enabled_env in {"0", "false", "no", "off"}:
+        ollama_enabled = False
+    elif ollama_enabled_env in {"1", "true", "yes", "on"}:
+        ollama_enabled = bool(ollama_url)
+    else:
+        ollama_enabled = bool(ollama_raw.get("enabled", bool(ollama_url)) and ollama_url)
+    ollama_fail_open_env = os.getenv("OLLAMA_FAIL_OPEN", "").strip().lower()
+    if ollama_fail_open_env in {"0", "false", "no", "off"}:
+        ollama_fail_open = False
+    elif ollama_fail_open_env in {"1", "true", "yes", "on"}:
+        ollama_fail_open = True
+    else:
+        ollama_fail_open = bool(ollama_raw.get("fail_open", True))
+
+    ollama_cfg = OllamaConfig(
+        enabled=ollama_enabled,
+        url=ollama_url,
+        model=(os.getenv("OLLAMA_MODEL") or str(ollama_raw.get("model", "qwen3.5:4b"))).strip(),
+        timeout_seconds=float(
+            os.getenv("OLLAMA_TIMEOUT_SECONDS") or ollama_raw.get("timeout_seconds", 90.0)
+        ),
+        min_score=int(os.getenv("OLLAMA_MIN_SCORE") or ollama_raw.get("min_score", 50)),
+        fail_open=ollama_fail_open,
+        max_description_chars=int(ollama_raw.get("max_description_chars", 3500)),
+        num_ctx=int(ollama_raw.get("num_ctx", 4096)),
+        profile=str(ollama_raw.get("profile") or DEFAULT_OLLAMA_PROFILE).strip(),
+    )
+
     return MonitorConfig(
         searches=active_searches,
         all_searches=searches,
@@ -365,6 +424,7 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
         web_host=web_host,
         web_port=web_port,
         email=email_cfg,
+        ollama=ollama_cfg,
     )
 
 

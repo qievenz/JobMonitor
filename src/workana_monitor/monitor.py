@@ -10,6 +10,7 @@ from .config import MonitorConfig
 from .email_tracker import EmailTracker
 from .fetcher import WorkanaFetcher, compute_backoff_seconds
 from .filters import evaluate_job
+from .llm_filter import OllamaJobFilter
 from .models import FetchBlockedError, FetchNetworkError, ParseError
 from .sources import accept_header_for_source, parse_source_payload
 from .sources.getonboard import ensure_getonboard_expand_params
@@ -55,6 +56,7 @@ class WorkanaMonitor:
         dry_run: bool = False,
         sleep_fn: Callable[[float], None] = time.sleep,
         email_tracker: EmailTracker | None = None,
+        llm_filter: OllamaJobFilter | None = None,
     ) -> None:
         self._config = config
         self._config_lock = threading.RLock()
@@ -64,6 +66,7 @@ class WorkanaMonitor:
         self._dry_run = dry_run
         self._sleep = sleep_fn
         self._email_tracker = email_tracker
+        self._llm_filter = llm_filter
         self._consecutive_blocks = 0
 
     def get_config(self) -> MonitorConfig:
@@ -268,15 +271,66 @@ class WorkanaMonitor:
                                 exc,
                             )
 
+                llm_score: int | None = None
+                llm_summary = ""
+                if self._llm_filter is not None and self._llm_filter.is_enabled:
+                    verdict = self._llm_filter.evaluate(job)
+                    if verdict is None:
+                        if not config.ollama.fail_open:
+                            logger.warning(
+                                "Skipping job=%s because Ollama returned no verdict and fail_open=false.",
+                                job.slug,
+                            )
+                            continue
+                        logger.warning(
+                            "Ollama unavailable for job=%s; proceeding (fail_open=true).",
+                            job.slug,
+                        )
+                    elif not verdict.accepted or verdict.score < config.ollama.min_score:
+                        llm_reason = verdict.format_reject_reason()
+                        if not self._dry_run:
+                            self._storage.upsert_seen_job(
+                                job,
+                                notified=False,
+                                filter_status="filtered_out",
+                                reject_reason=llm_reason,
+                            )
+                            self._storage.mark_filter_status(
+                                job.slug,
+                                "filtered_out",
+                                reject_reason=llm_reason,
+                            )
+                        else:
+                            logger.info(
+                                "[DRY-RUN] LLM_FILTERED source=%s job=%s score=%d reason=%s",
+                                job.source,
+                                job.slug,
+                                verdict.score,
+                                llm_reason,
+                            )
+                        stats.jobs_filtered += 1
+                        logger.info(
+                            "Filtered job by Ollama %s (score=%d, decision=%s, reason=%s)",
+                            job.slug,
+                            verdict.score,
+                            verdict.decision,
+                            verdict.summary(),
+                        )
+                        continue
+                    else:
+                        llm_score = verdict.score
+                        llm_summary = verdict.summary()
+
                 if self._dry_run:
                     logger.info(
-                        "[DRY-RUN] MATCH source=%s job=%s title=%r loc=%s budget=%r matches=%s",
+                        "[DRY-RUN] MATCH source=%s job=%s title=%r loc=%s budget=%r matches=%s llm_score=%s",
                         job.source,
                         job.slug,
                         job.title,
                         job.country,
                         job.budget,
                         result.matched_include_keywords,
+                        llm_score,
                     )
                     stats.jobs_notified += 1
                     continue
@@ -297,6 +351,8 @@ class WorkanaMonitor:
                     job,
                     matched_keywords=result.matched_include_keywords,
                     description_max_chars=config.description_max_chars,
+                    llm_score=llm_score,
+                    llm_summary=llm_summary,
                 )
 
                 if self._notifier.send_html(message):
