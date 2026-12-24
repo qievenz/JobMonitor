@@ -606,3 +606,141 @@ def test_dry_run_does_not_create_applications() -> None:
         stats = monitor.run_cycle()
         assert stats.jobs_notified == 1
         assert storage.get_application_counts()["total"] == 0
+
+
+def test_linkedin_detail_enrichment_filters_hidden_remote_limits() -> None:
+    from unittest.mock import MagicMock
+
+    from workana_monitor.models import FetchBlockedError
+    from workana_monitor.monitor import WorkanaMonitor
+    from workana_monitor.sources.linkedin import (
+        build_linkedin_job_detail_url,
+        extract_linkedin_job_id,
+        parse_linkedin_job_detail_html,
+    )
+
+    assert extract_linkedin_job_id("linkedin:4123456789") == "4123456789"
+    assert (
+        extract_linkedin_job_id("https://www.linkedin.com/jobs/view/senior-net-4123456789")
+        == "4123456789"
+    )
+    assert (
+        build_linkedin_job_detail_url("4123456789")
+        == "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4123456789"
+    )
+
+    search_html = """
+    <li>
+      <div class="base-card" data-entity-urn="urn:li:jobPosting:100001">
+        <a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/dotnet-br-100001"></a>
+        <h3 class="base-search-card__title">Senior .NET Developer</h3>
+        <h4 class="base-search-card__subtitle">Empresa BR</h4>
+        <span class="job-search-card__location">Latin America</span>
+      </div>
+    </li>
+    <li>
+      <div class="base-card" data-entity-urn="urn:li:jobPosting:100002">
+        <a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/dotnet-latam-100002"></a>
+        <h3 class="base-search-card__title">Senior .NET Engineer</h3>
+        <h4 class="base-search-card__subtitle">GlobalCo</h4>
+        <span class="job-search-card__location">Latin America</span>
+      </div>
+    </li>
+    """
+    detail_restricted_html = """
+    <div class="show-more-less-html__markup">
+      <p>Contrato: Home Office. Modalidade 100% remota.</p>
+      <p>Candidatos de Vera Cruz, Lauro de Freitas, Itaparica ou Simões Filho também são considerados para esta vaga.</p>
+    </div>
+    """
+    detail_open_html = """
+    <div class="show-more-less-html__markup">
+      <p>100% remote across Latin America. No in-office days required.</p>
+      <p>Stack: C#, .NET 8, Kafka, PostgreSQL.</p>
+    </div>
+    """
+
+    parsed_detail = parse_linkedin_job_detail_html(detail_restricted_html)
+    assert "Vera Cruz" in parsed_detail.description
+    assert "\n" in parsed_detail.description
+
+    def fake_fetch(url: str, *, accept: str | None = None, source: str = "") -> str:
+        if "jobPosting/100001" in url:
+            return detail_restricted_html
+        if "jobPosting/100002" in url:
+            return detail_open_html
+        return search_html
+
+    cfg = MonitorConfig(
+        searches=(
+            SearchConfig(
+                name="LI .NET",
+                url=build_linkedin_search_url(keywords=".net", location="Latin America", modality="remote"),
+                source="linkedin",
+                enabled=True,
+                filters=FilterConfig(
+                    max_bids=None,
+                    include_keywords=(".net",),
+                    require_include_match=True,
+                    require_remote=True,
+                    check_remote_limits=True,
+                    allowed_locations=("worldwide", "latam", "latin america", "argentina"),
+                ),
+            ),
+        ),
+        filters=FilterConfig(),
+        telegram=TelegramConfig(bot_token="", chat_id=""),
+        db_path=Path(":memory:"),
+        seed_on_first_run=False,
+        inter_search_delay_seconds=0.0,
+    )
+
+    fetcher = MagicMock()
+    fetcher.fetch.side_effect = fake_fetch
+    notifier = MagicMock()
+    notifier.send_html.return_value = True
+
+    with JobStorage(Path(":memory:")) as storage:
+        monitor = WorkanaMonitor(
+            config=cfg,
+            storage=storage,
+            fetcher=fetcher,
+            notifier=notifier,
+            dry_run=False,
+            sleep_fn=lambda _: None,
+        )
+        stats = monitor.run_cycle()
+        assert stats.jobs_filtered == 1
+        assert stats.jobs_notified == 1
+        sent_msg = notifier.send_html.call_args.args[0]
+        assert "GlobalCo" in sent_msg
+        assert "Kafka" in sent_msg
+        assert storage.get_job("linkedin:100001")["filter_status"] == "filtered_out"
+        assert storage.get_job("linkedin:100002")["filter_status"] == "notified"
+
+    # Circuit breaker: if detail endpoint blocks once, remaining candidate jobs skip detail fetch
+    fetch_calls: list[str] = []
+
+    def blocking_detail_fetch(url: str, *, accept: str | None = None, source: str = "") -> str:
+        fetch_calls.append(url)
+        if "jobPosting/" in url:
+            raise FetchBlockedError(url=url, reason="429", status_code=429, source="linkedin")
+        return search_html
+
+    fetcher2 = MagicMock()
+    fetcher2.fetch.side_effect = blocking_detail_fetch
+    notifier2 = MagicMock()
+    notifier2.send_html.return_value = True
+
+    with JobStorage(Path(":memory:")) as storage2:
+        monitor2 = WorkanaMonitor(
+            config=cfg,
+            storage=storage2,
+            fetcher=fetcher2,
+            notifier=notifier2,
+            dry_run=False,
+            sleep_fn=lambda _: None,
+        )
+        stats2 = monitor2.run_cycle()
+        assert stats2.jobs_notified == 2
+        assert len([u for u in fetch_calls if "jobPosting/" in u]) == 1

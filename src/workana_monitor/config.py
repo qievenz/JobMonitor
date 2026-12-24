@@ -18,6 +18,7 @@ class FilterConfig:
     require_verified_payment: bool = False
     require_include_match: bool = False
     require_remote: bool = False
+    check_remote_limits: bool = True
     allowed_locations: tuple[str, ...] = ()
     exclude_locations: tuple[str, ...] = ()
     min_budget_usd: int | None = None
@@ -141,6 +142,9 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
     require_remote = bool(
         data.get("require_remote", default.require_remote)
     )
+    check_remote_limits = bool(
+        data.get("check_remote_limits", default.check_remote_limits)
+    )
     allowed_locations = (
         _to_str_tuple(data["allowed_locations"])
         if "allowed_locations" in data
@@ -162,6 +166,7 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
         require_verified_payment=require_verified,
         require_include_match=require_include,
         require_remote=require_remote,
+        check_remote_limits=check_remote_limits,
         allowed_locations=allowed_locations,
         exclude_locations=exclude_locations,
         min_budget_usd=min_budget_usd,
@@ -348,6 +353,7 @@ def filter_config_to_dict(fc: FilterConfig) -> dict[str, Any]:
         "require_verified_payment": fc.require_verified_payment,
         "require_include_match": fc.require_include_match,
         "require_remote": fc.require_remote,
+        "check_remote_limits": fc.check_remote_limits,
         "allowed_locations": list(fc.allowed_locations),
         "exclude_locations": list(fc.exclude_locations),
         "min_budget_usd": fc.min_budget_usd,

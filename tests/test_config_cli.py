@@ -26,8 +26,10 @@ def test_default_project_config_yaml_is_valid() -> None:
     himalayas_filters = cfg.effective_filters(himalayas_search)
     assert himalayas_filters.require_include_match is True
     assert himalayas_filters.require_remote is True
+    assert himalayas_filters.check_remote_limits is True
     assert "latam" in himalayas_filters.allowed_locations
     assert "argentina" in himalayas_filters.allowed_locations
+    assert "remote" not in himalayas_filters.allowed_locations
 
     workana_searches = [s for s in cfg.searches if s.source == "workana"]
     assert len(workana_searches) == 2

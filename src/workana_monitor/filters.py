@@ -1,9 +1,424 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from .config import FilterConfig
 from .models import FilterResult, Job
+
+_GENERIC_REMOTE_LOCATION_RULES = frozenset(
+    {
+        "remote",
+        "remoto",
+        "home office",
+        "teletrabajo",
+        "work from home",
+        "wfh",
+    }
+)
+
+_NEGATION_RE = re.compile(
+    r"(?<![a-zà-ÿ0-9])(?:no|not|non|sem|sin|never|nunca|neither|nor|nem|ni|isn't|aren't|don't|doesn't|zero|nada\s+de)(?![a-zà-ÿ0-9])",
+    re.IGNORECASE,
+)
+
+_TRAILING_CONSIDERATION_RE = re.compile(
+    r"\s+(?:"
+    r"tamb[eé]m\s+(?:s[ãa]o|ser[ãa]o|est[ãa]o)\s+(?:considerad[oa]s?|aceit[oa]s?)|"
+    r"(?:s[ãa]o|ser[ãa]o)\s+(?:tamb[eé]m\s+)?considerad[oa]s?|"
+    r"tambi[eé]n\s+(?:son|ser[áa]n)\s+(?:considerad[oa]s?|aceptad[oa]s?)|"
+    r"(?:son|ser[áa]n)\s+(?:tambi[eé]n\s+)?considerad[oa]s?|"
+    r"(?:are|will\s+be)\s+(?:also\s+)?considered|"
+    r"(?:are|is)\s+(?:welcome|encouraged|eligible|required|preferred|accepted)|"
+    r"para\s+(?:esta|esa|a|la)\s+(?:vaga|posici[óo]n|oportunidad|oportunidade)|"
+    r"for\s+this\s+(?:role|position|job|opportunity)|"
+    r"s[ãa]o\s+bem[- ]vind[oa]s?|"
+    r"son\s+bienvenid[oa]s?"
+    r")\b.*$",
+    re.IGNORECASE,
+)
+
+_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?;|\n]")
+
+_EN_CANDIDATES_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"also\s+considered|will\s+be\s+considered|are\s+considered|"
+    r"residents?|citizen|citizenship|local|located|based|residing|"
+    r"us|u\.s\.|usa|united\s+states|uk|u\.k\.|united\s+kingdom|eu|europe|"
+    r"european\s+union|canada|brazil|brasil|mexico|m[eé]xico|colombia|chile|"
+    r"spain|espa[ñn]a|portugal|india|australia|germany|france|emea|apac|"
+    r"north\s+america|area|region|metro|state|city|time\s*zone|timezone|"
+    r"latam|latin\s+america|argentina|south\s+america|americas"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_MODALITY_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # e.g. "3 days a week in office", "2 dias por semana presencial"
+    re.compile(
+        r"\b\d+\s*(?:days?|d[íi]as?|x|vezes?|veces?)\s*"
+        r"(?:a|per|por|en|na|no)\s*(?:week|semana)\s*"
+        r"(?:in[- ]office|on[- ]site|presencial(?:mente)?|no\s+escrit[óo]rio|en\s+(?:la\s+)?oficina)\b",
+        re.IGNORECASE,
+    ),
+    # e.g. "Modelo: Híbrido", "Modalidade presencial", "Role is hybrid"
+    re.compile(
+        r"\b(?:modalidad|modalidade|modelo|esquema|formato|regime|atua[çc][ãa]o|"
+        r"trabajo|trabalho|posici[óo]n|vaga|role|position|environment|work)\s*"
+        r"(?::|-|is|es|é)?\s*(?:h[íi]brid[oa]|hybrid|presencial|on-?site|semi[- ]presencial)\b",
+        re.IGNORECASE,
+    ),
+    # e.g. "Hybrid role", "Híbrido modelo"
+    re.compile(
+        r"\b(?:hybrid|h[íi]brid[oa])\s+(?:role|position|model|schedule|work|environment|setup|vaga|modalidad|modalidade|modelo)\b",
+        re.IGNORECASE,
+    ),
+    # e.g. "On-site required", "Presencial obrigatório"
+    re.compile(
+        r"\b(?:on-?site|in[- ]office|presencial)\s+(?:required|mandatory|obligatori[oa]|obrigat[óo]ri[oa]|position|role|vaga)\b",
+        re.IGNORECASE,
+    ),
+    # e.g. "disponibilidade para ir ao escritório", "must work in-office"
+    re.compile(
+        r"\b(?:disponibilidad(?:e)?|disposici[óo]n|must|required\s+to|need\s+to|debe(?:r[áa])?|precisa|deve)\s+"
+        r"(?:para\s+)?(?:ir|comparecer|asistir|acudir|atuar|trabalhar|trabajar|estar|work|attend|be)\s+"
+        r"(?:al\s+menos\s+|ao\s+menos\s+)?(?:\d+\s*(?:days?|d[íi]as?|vezes?|veces?)\s+)?"
+        r"(?:in[- ]office|on-?site|presencial(?:mente)?|ao\s+escrit[óo]rio|a\s+(?:la\s+)?oficina|no\s+escrit[óo]rio|en\s+(?:la\s+)?oficina)\b",
+        re.IGNORECASE,
+    ),
+    # Relocation / commute requirements
+    re.compile(
+        r"\b(?:relocation\s+(?:is\s+)?required|must\s+relocate|must\s+commute|commute\s+to|"
+        r"disponibilidad(?:e)?\s+para\s+(?:mudan[çc]a|reubicarse|mudarse|residir)|vaga\s+presencial)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_GEO_LIMIT_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    # (kind, pattern, requires_en_context)
+    # PT: "Candidatos de Vera Cruz, Lauro de Freitas, Itaparica ou Simões Filho também são considerados"
+    (
+        "location",
+        re.compile(
+            r"\bcandidatos?\s+(?:de|do|da|dos|das|residentes?\s+(?:em|no|na)|"
+            r"localizados?\s+(?:em|no|na)|moradores?\s+(?:de|do|da)|"
+            r"baseados?\s+(?:em|no|na)|situados?\s+(?:em|no|na)|na\s+regi[ãa]o\s+(?:de|do|da))\s+"
+            r"(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # PT: "apenas/somente/exclusivo para (candidatos/moradores/residentes) de/em <loc>"
+    (
+        "residency",
+        re.compile(
+            r"\b(?:apenas|somente|exclusiv[oa]|restrit[oa])\s+(?:para|a)\s+"
+            r"(?:(?:candidatos?|profissionais|moradores?|residentes?|pessoas|quem)\s+)?"
+            r"(?:que\s+(?:resid[ea]m?|mor[ea]m?)\s+)?"
+            r"(?:de|do|da|dos|das|em|no|na|nos|nas)\s+(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # PT: "residir/morar em <loc>" / "residente(s) em <loc>"
+    (
+        "residency",
+        re.compile(
+            r"\b(?:residir|morar|viver|estar\s+(?:radicad[oa]|localizad[oa]|basead[oa])|"
+            r"residente(?:s)?|morador(?:es|as)?)\s+"
+            r"(?:em|no|na|nos|nas|de|do|da|na\s+regi[ãa]o\s+d[eoa]|na\s+cidade\s+d[eoa])\s+"
+            r"(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # ES: "candidatos de/en/residentes en/radicados en <loc>"
+    (
+        "location",
+        re.compile(
+            r"\bcandidatos?\s+(?:del?|en|residentes?\s+en|radicados?\s+en|"
+            r"ubicados?\s+en|localizados?\s+en|basados?\s+en)\s+"
+            r"(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # ES: "solo/únicamente/exclusivo para (residentes/candidatos) de/en <loc>"
+    (
+        "residency",
+        re.compile(
+            r"\b(?:solo|s[óo]lo|[úu]nicamente|exclusiv[oa]|restringid[oa]|limitad[oa])\s+(?:para|a)\s+"
+            r"(?:(?:candidatos?|profesionales|residentes?|personas|radicados?)\s+)?"
+            r"(?:que\s+(?:residan|vivan)\s+)?"
+            r"(?:del?|en)\s+(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # ES: "residir/radicar/residente en <loc>"
+    (
+        "residency",
+        re.compile(
+            r"\b(?:residir|radicar|vivir|estar\s+(?:radicad[oa]|ubicad[oa]|residiendo|basad[oa])|"
+            r"residente(?:s)?)\s+(?:en|dentro\s+de|del?)\s+(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # EN: "candidates based/located/residing/living in <loc>" or "candidates from <loc> also considered"
+    (
+        "location",
+        re.compile(
+            r"\b(?:candidates?|applicants?)\s+(?:must\s+be\s+|should\s+be\s+|need\s+to\s+be\s+)?"
+            r"(?:based\s+in|located\s+in|residing\s+in|living\s+in|residents?\s+of)\s+"
+            r"(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    (
+        "location",
+        re.compile(
+            r"\b(?:candidates?|applicants?)\s+(?:from|in)\s+(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        True,
+    ),
+    # EN: "must reside/live/be located/based in <loc>"
+    (
+        "residency",
+        re.compile(
+            r"\b(?:must|required\s+to|need\s+to|should|expected\s+to)\s+(?:be\s+)?"
+            r"(?:reside|live|located|based|physically\s+located|based\s+out\s+of|working\s+from)\s+"
+            r"(?:in|within)\s+(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # EN: "only/exclusively open to / restricted to / limited to <loc>"
+    (
+        "residency",
+        re.compile(
+            r"\b(?:(?:only|exclusively)\s+(?:open\s+to|accepting|hiring|for|available\s+to|considering|recruiting)|"
+            r"(?:open|available|restricted|limited)\s+(?:only\s+)?to)\s+"
+            r"(?:(?:candidates?|applicants?|residents?|people|those|engineers?|developers?)\s+)?"
+            r"(?:(?:in|from|based\s+in|located\s+in|residing\s+in|living\s+in|of)\s+)?"
+            r"(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        True,
+    ),
+    # EN: "US only", "UK residents only", "Brazil only", etc.
+    (
+        "location",
+        re.compile(
+            r"\b(?P<loc>us|u\.s\.|usa|united\s+states|uk|u\.k\.|united\s+kingdom|eu|europe|"
+            r"european\s+union|canada|brazil|brasil|mexico|m[eé]xico|colombia|chile|spain|"
+            r"espa[ñn]a|portugal|india|australia|germany|france|emea|apac|north\s+america|eea)\s+"
+            r"(?:only|residents?\s+only|citizens?\s+only|based\s+only|candidates?\s+only)\b",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # "Remote (US only)", "Remote - Brazil", "100% remoto - Espanha"
+    (
+        "location",
+        re.compile(
+            r"\b(?:remote|remoto|100%\s*remoto|100%\s*remote|home\s*office)\s*"
+            r"(?:\(|-|–|—|:|/|,)\s*"
+            r"(?P<loc>(?:us|u\.s\.|usa|united\s+states|uk|u\.k\.|united\s+kingdom|eu|europe|"
+            r"european\s+union|canada|brazil|brasil|mexico|m[eé]xico|colombia|chile|spain|"
+            r"espa[ñn]a|portugal|india|australia|germany|france|emea|apac|north\s+america|eea|"
+            r"latam|latin\s+america|argentina|south\s+america|americas|worldwide|anywhere|global|"
+            r"cualquier\s+lugar|todo\s+el\s+mundo)[^.!?\n;|)]*)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # PT/ES/EN: "somente Brasil", "solo México"
+    (
+        "location",
+        re.compile(
+            r"\b(?:somente|apenas|solo|s[óo]lo)\s+"
+            r"(?P<loc>brasil|brazil|m[eé]xico|mexico|colombia|chile|espa[ñn]a|spain|portugal|"
+            r"s[ãa]o\s+paulo|rio\s+de\s+janeiro|belo\s+horizonte|curitiba|porto\s+alegre|"
+            r"salvador|recife|fortaleza|bras[íi]lia|florian[óo]polis|cdmx|bogot[áa]|santiago|madrid|barcelona)\b",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+    # Work authorization (EN / ES)
+    (
+        "work_auth",
+        re.compile(
+            r"\b(?:(?:legally\s+)?(?:authorized|eligible|right)\s+to\s+work\s+in|"
+            r"work\s+authorization\s+(?:in|for)|"
+            r"(?:autorizaci[óo]n|permiso)\s+(?:de|para)\s+trabaj(?:o|ar)\s+en)\s+"
+            r"(?:the\s+)?(?P<loc>[^.!?\n;|)]+)",
+            re.IGNORECASE,
+        ),
+        False,
+    ),
+)
+
+_US_WORK_AUTH_RE = re.compile(
+    r"\b(?:w-?2\s+only|only\s+w-?2|no\s+(?:c2c|corp[- ]to[- ]corp)|"
+    r"us\s+citizen(?:ship)?(?:\s+required|\s+only)?|"
+    r"u\.s\.\s+citizen(?:ship)?(?:\s+required|\s+only)?|"
+    r"united\s+states\s+citizen(?:ship)?(?:\s+required|\s+only)?|"
+    r"green\s+card\s+(?:holder|required|only)|"
+    r"security\s+clearance\s+required)\b",
+    re.IGNORECASE,
+)
+
+_OTHER_CITIZENSHIP_RE = re.compile(
+    r"\b(?P<loc>uk|canadian|eu|australian)\s+citizen(?:ship)?(?:\s+required|\s+only)?\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteRestriction:
+    kind: str  # "modality" | "location" | "residency" | "work_auth"
+    excerpt: str
+    location: str = ""
+
+
+def _effective_allowed_locations(allowed_locations: tuple[str, ...]) -> tuple[str, ...]:
+    cleaned = tuple(loc.strip() for loc in allowed_locations if loc.strip())
+    if not cleaned:
+        return ()
+    non_generic = tuple(
+        loc for loc in cleaned if loc.lower() not in _GENERIC_REMOTE_LOCATION_RULES
+    )
+    return non_generic if non_generic else cleaned
+
+
+_TRAILING_NEGATION_RE = re.compile(
+    r"\b(?:(?:is|are)\s+)?(?:not|no)\s+(?:required|needed|necessary|mandatory)\b|"
+    r"\bno\s+es\s+(?:requerid[oa]|necesari[oa]|obligatori[oa])\b|"
+    r"\bn[ãa]o\s+é\s+(?:obrigat[óo]ri[oa]|necess[áa]ri[oa]|exigid[oa])\b",
+    re.IGNORECASE,
+)
+
+
+def _is_negated(text: str, match_start: int, match_end: int) -> bool:
+    before = text[max(0, match_start - 35) : match_start]
+    # Limit prefix check to the current sentence/clause
+    boundary_parts = _SENTENCE_BOUNDARY_RE.split(before)
+    local_prefix = boundary_parts[-1] if boundary_parts else before
+    if _NEGATION_RE.search(local_prefix):
+        return True
+
+    matched_text = text[match_start:match_end]
+    if _TRAILING_NEGATION_RE.search(matched_text):
+        return True
+
+    after = text[match_end : min(len(text), match_end + 30)]
+    after_parts = _SENTENCE_BOUNDARY_RE.split(after)
+    local_suffix = after_parts[0] if after_parts else after
+    if _TRAILING_NEGATION_RE.search(local_suffix):
+        return True
+    return False
+
+
+def _clean_location_excerpt(raw: str) -> str:
+    cleaned = " ".join(raw.split()).strip(" .,:;-–—()")
+    cleaned = _TRAILING_CONSIDERATION_RE.sub("", cleaned).strip(" .,:;-–—()")
+    if len(cleaned) > 90:
+        cutoff = cleaned[:89].rsplit(" ", 1)[0]
+        cleaned = (cutoff if len(cutoff) >= 40 else cleaned[:89]).rstrip(" .,:;-–—") + "…"
+    return cleaned
+
+
+def _matches_any_location_rule(rules: tuple[str, ...], text: str) -> bool:
+    return any(_matches_location_rule(rule, text) for rule in rules)
+
+
+def detect_remote_restrictions(
+    job: Job,
+    *,
+    allowed_locations: tuple[str, ...] = (),
+    exclude_locations: tuple[str, ...] = (),
+    check_modality: bool = True,
+) -> tuple[RemoteRestriction, ...]:
+    """Detect hidden modality, location, residency, or work-auth limits in job text."""
+    text = " \n ".join(part for part in (job.title, job.description) if part and part.strip())
+    if not text:
+        return ()
+
+    effective_allowed = _effective_allowed_locations(allowed_locations)
+    cleaned_excludes = tuple(loc.strip() for loc in exclude_locations if loc.strip())
+    findings: list[RemoteRestriction] = []
+    seen_excerpts: set[str] = set()
+
+    def _add(kind: str, excerpt: str, location: str = "") -> None:
+        key = f"{kind}:{excerpt.lower()}"
+        if key not in seen_excerpts:
+            seen_excerpts.add(key)
+            findings.append(RemoteRestriction(kind=kind, excerpt=excerpt, location=location))
+
+    if check_modality:
+        for pattern in _MODALITY_LIMIT_PATTERNS:
+            for match in pattern.finditer(text):
+                if _is_negated(text, match.start(), match.end()):
+                    continue
+                excerpt = _clean_location_excerpt(match.group(0))
+                if excerpt:
+                    _add("modality", excerpt)
+                    break
+            if any(f.kind == "modality" for f in findings):
+                break
+
+    def _is_geo_disallowed(loc_text: str) -> bool:
+        if not loc_text:
+            return False
+        if effective_allowed:
+            return not _matches_any_location_rule(effective_allowed, loc_text)
+        if cleaned_excludes:
+            return _matches_any_location_rule(cleaned_excludes, loc_text)
+        return False
+
+    if effective_allowed or cleaned_excludes:
+        for kind, pattern, requires_en_context in _GEO_LIMIT_PATTERNS:
+            for match in pattern.finditer(text):
+                if _is_negated(text, match.start(), match.end()):
+                    continue
+                full_sentence = match.group(0)
+                if requires_en_context and not _EN_CANDIDATES_CONTEXT_RE.search(full_sentence):
+                    continue
+                raw_loc = match.group("loc")
+                loc_excerpt = _clean_location_excerpt(raw_loc)
+                if not loc_excerpt or len(loc_excerpt) < 2:
+                    continue
+                # Skip non-geographic boilerplate like "all backgrounds" or "diverse teams"
+                if re.fullmatch(
+                    r"(?:(?:all|any|diverse|different|other)\s+(?:backgrounds?|experience|levels?|genders?|cultures?|teams?|profiles?|disciplines?)|"
+                    r"(?:our|this|the)\s+(?:team|company|role|position|job|vaga|equipo|empresa))\b.*",
+                    loc_excerpt,
+                    re.IGNORECASE,
+                ):
+                    continue
+                if _is_geo_disallowed(raw_loc):
+                    _add(kind, loc_excerpt, location=loc_excerpt)
+
+        # US-specific work authorization / tax terms (e.g., W2 only, US Citizen, Green Card)
+        for match in _US_WORK_AUTH_RE.finditer(text):
+            if _is_negated(text, match.start(), match.end()):
+                continue
+            if _is_geo_disallowed("United States US USA"):
+                _add("work_auth", _clean_location_excerpt(match.group(0)), location="United States")
+                break
+
+        for match in _OTHER_CITIZENSHIP_RE.finditer(text):
+            if _is_negated(text, match.start(), match.end()):
+                continue
+            country = match.group("loc")
+            if _is_geo_disallowed(country):
+                _add("work_auth", _clean_location_excerpt(match.group(0)), location=country)
+                break
+
+    return tuple(findings)
 
 
 def _build_boundary_pattern(keyword: str) -> re.Pattern[str]:
@@ -121,10 +536,11 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
         restrictions = tuple(r.strip() for r in job.location_restrictions if r.strip())
         if restrictions:
             if filters.allowed_locations:
+                effective_allowed = _effective_allowed_locations(filters.allowed_locations)
                 is_allowed = any(
                     _matches_location_rule(allowed, loc)
                     for loc in restrictions
-                    for allowed in filters.allowed_locations
+                    for allowed in effective_allowed
                 )
                 if not is_allowed:
                     preview = ", ".join(restrictions[:3])
@@ -146,6 +562,22 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
                         accepted=False,
                         reject_reason=f"exclude_location:{preview}",
                     )
+
+    if filters.check_remote_limits and (
+        filters.require_remote or filters.allowed_locations or filters.exclude_locations
+    ):
+        remote_limits = detect_remote_restrictions(
+            job,
+            allowed_locations=filters.allowed_locations,
+            exclude_locations=filters.exclude_locations,
+            check_modality=filters.require_remote,
+        )
+        if remote_limits:
+            first_limit = remote_limits[0]
+            return FilterResult(
+                accepted=False,
+                reject_reason=f"remote_limit:{first_limit.kind}:{first_limit.excerpt}",
+            )
 
     haystack = " | ".join(
         part

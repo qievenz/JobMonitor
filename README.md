@@ -51,6 +51,7 @@ Edita `config.yaml` según tu perfil:
   - `exclude_keywords`: descarta ruido (`wordpress`, `shopify`, `1xbet`, `apuestas`, etc.).
   - `require_verified_payment`: si es `true`, exige método de pago verificado del cliente (aplica solo a Workana).
   - `require_remote`: si es `true`, descarta ofertas presenciales/no remotas (ej. en Get on Board).
+  - `check_remote_limits`: si es `true` (default), inspecciona el texto completo de la oferta en ES/EN/PT para detectar límites ocultos en ofertas marcadas como remotas (modalidad híbrida/presencial, residencia/ciudades/países restringidos como `"Candidatos de ... também são considerados"`, o restricciones de autorización laboral como `W2 only` / `US citizen`). En LinkedIn, consulta además el detalle público de las ofertas candidatas nuevas antes de notificar.
   - `allowed_locations`: lista blanca de regiones permitidas cuando una oferta declara restricciones geográficas (ej. `worldwide`, `anywhere`, `latam`, `latin america`, `south america`, `americas`, `argentina`). Las ofertas sin restricción geográfica siempre pasan; las restringidas a `US Only`, `United Kingdom`, `Europe Only`, etc. se descartan automáticamente.
   - `exclude_locations`: lista negra alternativa de regiones a descartar cuando no se usa `allowed_locations`.
 - **`monitor`**:

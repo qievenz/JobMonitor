@@ -12,18 +12,28 @@ _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 _WHITESPACE_RE = re.compile(r"\s+")
 _LOCATION_SPLIT_RE = re.compile(r"[,;/|]+")
 
-_WORLDWIDE_ALIASES = frozenset(
+_TRUE_WORLDWIDE_ALIASES = frozenset(
     {
         "worldwide",
         "anywhere",
         "anywhere in the world",
         "global",
-        "remote",
-        "remoto",
         "todo el mundo",
         "cualquier lugar",
         "all",
         "everywhere",
+    }
+)
+
+_REMOTE_ONLY_TOKENS = frozenset(
+    {
+        "remote",
+        "remoto",
+        "100% remote",
+        "100% remoto",
+        "home office",
+        "teletrabajo",
+        "fully remote",
     }
 )
 
@@ -111,8 +121,10 @@ def normalize_location_restrictions(values: list[str] | tuple[str, ...]) -> tupl
             if not item:
                 continue
             low = item.lower()
-            if low in _WORLDWIDE_ALIASES:
+            if low in _TRUE_WORLDWIDE_ALIASES:
                 return ()
+            if low in _REMOTE_ONLY_TOKENS:
+                continue
             if low not in seen:
                 seen.add(low)
                 normalized.append(item)

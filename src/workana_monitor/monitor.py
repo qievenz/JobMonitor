@@ -12,6 +12,12 @@ from .fetcher import WorkanaFetcher, compute_backoff_seconds
 from .filters import evaluate_job
 from .models import FetchBlockedError, FetchNetworkError, ParseError
 from .sources import accept_header_for_source, parse_source_payload
+from .sources.linkedin import (
+    build_linkedin_job_detail_url,
+    enrich_linkedin_job,
+    extract_linkedin_job_id,
+    parse_linkedin_job_detail_html,
+)
 from .storage import JobStorage
 from .telegram import (
     TelegramNotifier,
@@ -91,6 +97,7 @@ class WorkanaMonitor:
         first_block_error: FetchBlockedError | None = None
         seeded_sources_ok: set[str] = set()
         seeded_searches_ok = 0
+        linkedin_detail_blocked = False
 
         for idx, search in enumerate(config.searches):
             if idx > 0 and config.inter_search_delay_seconds > 0:
@@ -183,6 +190,61 @@ class WorkanaMonitor:
                         result.reject_reason,
                     )
                     continue
+
+                if (
+                    job.source == "linkedin"
+                    and effective_filters.check_remote_limits
+                    and not linkedin_detail_blocked
+                ):
+                    job_id = extract_linkedin_job_id(job.slug) or extract_linkedin_job_id(job.url)
+                    if job_id:
+                        detail_url = build_linkedin_job_detail_url(job_id)
+                        if config.inter_search_delay_seconds > 0:
+                            self._sleep(min(config.inter_search_delay_seconds, 1.5))
+                        try:
+                            detail_html = self._fetcher.fetch(
+                                detail_url,
+                                accept=accept_header_for_source("linkedin"),
+                                source="linkedin",
+                            )
+                            detail = parse_linkedin_job_detail_html(detail_html)
+                            if detail.description or detail.workplace_type or detail.location:
+                                job = enrich_linkedin_job(job, detail)
+                                result = evaluate_job(job, effective_filters)
+                                if not result.accepted:
+                                    if not self._dry_run:
+                                        self._storage.upsert_seen_job(
+                                            job, notified=False, filter_status="filtered_out"
+                                        )
+                                        self._storage.mark_filter_status(job.slug, "filtered_out")
+                                    else:
+                                        logger.info(
+                                            "[DRY-RUN] FILTERED source=%s job=%s bids=%s reason=%s",
+                                            job.source,
+                                            job.slug,
+                                            job.bids_count,
+                                            result.reject_reason,
+                                        )
+                                    stats.jobs_filtered += 1
+                                    logger.info(
+                                        "Filtered LinkedIn job after detail check %s (reason=%s)",
+                                        job.slug,
+                                        result.reject_reason,
+                                    )
+                                    continue
+                        except FetchBlockedError as exc:
+                            linkedin_detail_blocked = True
+                            logger.warning(
+                                "Blocked fetching LinkedIn detail for %s; skipping remaining detail fetches this cycle: %s",
+                                job.slug,
+                                exc,
+                            )
+                        except (FetchNetworkError, ParseError) as exc:
+                            logger.warning(
+                                "Failed fetching LinkedIn detail for %s; continuing with card data: %s",
+                                job.slug,
+                                exc,
+                            )
 
                 if self._dry_run:
                     logger.info(

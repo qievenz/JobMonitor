@@ -48,6 +48,7 @@ x-remote-board-filters: &remote_board_filters
   require_verified_payment: false
   require_include_match: true
   require_remote: true
+  check_remote_limits: true
   include_keywords:
     - "c#"
     - ".net"
@@ -63,7 +64,6 @@ x-remote-board-filters: &remote_board_filters
     - "worldwide"
     - "anywhere"
     - "global"
-    - "remote"
     - "latam"
     - "latin america"
     - "south america"

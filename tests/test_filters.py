@@ -190,3 +190,135 @@ def test_workana_min_budget_and_client_rating_filters() -> None:
         client_rating=None,
     )
     assert evaluate_job(no_rating, filters).accepted is True
+
+
+def test_remote_limits_detection_portuguese_example_and_variants() -> None:
+    from workana_monitor.filters import detect_remote_restrictions
+    from workana_monitor.sources.common import normalize_location_restrictions
+
+    filters = FilterConfig(
+        max_bids=None,
+        include_keywords=("c#", ".net", "dotnet"),
+        require_include_match=True,
+        require_remote=True,
+        check_remote_limits=True,
+        # Even if legacy user config still contains "remote", geographic limits must NOT be bypassed
+        allowed_locations=("worldwide", "anywhere", "global", "remote", "latam", "latin america", "argentina"),
+    )
+
+    # Exact user LinkedIn example (PT)
+    pt_city_limit = _make_job(
+        source="linkedin",
+        title="Desenvolvedor .NET Senior",
+        skills=(".NET",),
+        description=(
+            "Contrato: Home Office. Modalidade 100% remota. "
+            "Candidatos de Vera Cruz, Lauro de Freitas, Itaparica ou Simões Filho "
+            "também são considerados para esta vaga."
+        ),
+        country="Remote",
+        location_restrictions=(),
+        is_remote=True,
+    )
+    res_pt = evaluate_job(pt_city_limit, filters)
+    assert res_pt.accepted is False
+    assert res_pt.reject_reason is not None
+    assert res_pt.reject_reason.startswith("remote_limit:location:")
+    assert "Vera Cruz" in res_pt.reject_reason
+    assert "também são considerados" not in res_pt.reject_reason
+
+    # Other PT/ES/EN hidden restrictions
+    blocked_cases = [
+        "Vaga 100% remota, mas apenas para moradores de São Paulo.",
+        "Modalidade 100% remota. Necessário residir no Brasil.",
+        "Trabajo remoto, solo residentes en México.",
+        "Candidatos radicados en Madrid o Barcelona.",
+        "Remote position. Must reside in the US or Canada.",
+        "Remote (US/Canada only). Great .NET stack.",
+        "Remote - Brazil. Working with C# and Kafka.",
+        "W2 only, no C2C or visa sponsorship.",
+        "Must be legally authorized to work in the United States.",
+        "Candidates from Texas or Austin are also considered.",
+        "This is a hybrid role (3 days a week in office).",
+        "Modalidade híbrida: 2 dias por semana presencial no escritório.",
+        "Esquema presencial obligatorio en Santiago.",
+        "Relocation is required after 3 months.",
+    ]
+    for desc in blocked_cases:
+        job = _make_job(
+            source="linkedin",
+            title="Senior .NET Engineer",
+            skills=(".NET",),
+            description=desc,
+            country="Remote",
+            location_restrictions=(),
+            is_remote=True,
+        )
+        res = evaluate_job(job, filters)
+        assert res.accepted is False, f"Expected rejection for: {desc!r}"
+        assert res.reject_reason is not None and res.reject_reason.startswith("remote_limit:")
+
+    # Allowed remote cases and negation guards (no false positives)
+    allowed_cases = [
+        "100% Remote (Worldwide). Not a hybrid role, no in-office days required.",
+        "Remote (LATAM). Candidates based in Argentina, Brazil, or Colombia are welcome.",
+        "Solo residentes en Argentina o Uruguay.",
+        "We welcome candidates from diverse backgrounds and skill levels.",
+        "This position is only open to senior engineers with .NET experience.",
+        "Fully remote from anywhere. Work authorization in the US is not required.",
+        "Sin trabajo presencial, modalidad 100% remota.",
+    ]
+    for desc in allowed_cases:
+        job = _make_job(
+            source="linkedin",
+            title="Senior .NET Engineer",
+            skills=(".NET",),
+            description=desc,
+            country="Remote",
+            location_restrictions=(),
+            is_remote=True,
+        )
+        res = evaluate_job(job, filters)
+        assert res.accepted is True, f"Unexpected rejection for: {desc!r} ({res.reject_reason})"
+
+    # Disabling check_remote_limits allows the job through
+    disabled_filters = replace(filters, check_remote_limits=False)
+    assert evaluate_job(pt_city_limit, disabled_filters).accepted is True
+
+    # Generic "remote" in allowed_locations must not bypass explicit "Remote - US Only" restriction
+    remote_us_job = _make_job(
+        source="remoteok",
+        title="Senior .NET Engineer",
+        skills=(".NET",),
+        description="Backend role.",
+        country="Remote, US Only",
+        location_restrictions=normalize_location_restrictions(["Remote, US Only"]),
+        is_remote=True,
+    )
+    assert remote_us_job.location_restrictions == ("US Only",)
+    assert evaluate_job(remote_us_job, filters).accepted is False
+
+    # Pure remote/worldwide still normalizes to ()
+    assert normalize_location_restrictions(["Remote"]) == ()
+    assert normalize_location_restrictions(["Remoto"]) == ()
+    assert normalize_location_restrictions(["Latin America", "Worldwide"]) == ()
+
+    # exclude_locations mode works with detected description restrictions
+    excl_filters = FilterConfig(
+        max_bids=None,
+        include_keywords=(".net",),
+        require_include_match=True,
+        require_remote=True,
+        check_remote_limits=True,
+        allowed_locations=(),
+        exclude_locations=("brasil", "brazil"),
+    )
+    br_job = _make_job(
+        source="linkedin",
+        title="Senior .NET",
+        description="Trabalho remoto. Necessário residir no Brasil.",
+        location_restrictions=(),
+        is_remote=True,
+    )
+    assert evaluate_job(br_job, excl_filters).accepted is False
+    assert len(detect_remote_restrictions(br_job, exclude_locations=("brasil",))) >= 1

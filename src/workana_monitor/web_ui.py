@@ -756,7 +756,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
             </div>
             <div class="field">
               <label>Ubicaciones permitidas</label>
-              <input id="f_allowed_loc" type="text" value="${escapeHtml(formatList(fc.allowed_locations))}" placeholder="worldwide, remote, latam, argentina" />
+              <input id="f_allowed_loc" type="text" value="${escapeHtml(formatList(fc.allowed_locations))}" placeholder="worldwide, latam, argentina" />
             </div>
             <div class="field">
               <label>Ubicaciones excluidas</label>
@@ -767,6 +767,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
             <label class="check-label">
               <input id="f_require_remote" type="checkbox" ${fc.require_remote ? 'checked' : ''} />
               Solo remoto
+            </label>
+            <label class="check-label">
+              <input id="f_check_remote_limits" type="checkbox" ${fc.check_remote_limits !== false ? 'checked' : ''} />
+              Detectar límites de remoto
             </label>
             <label class="check-label">
               <input id="f_require_include" type="checkbox" ${fc.require_include_match ? 'checked' : ''} />
@@ -803,6 +807,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
         fc.allowed_locations = parseList(document.getElementById('f_allowed_loc').value);
         fc.exclude_locations = parseList(document.getElementById('f_exclude_loc').value);
         fc.require_remote = document.getElementById('f_require_remote').checked;
+        fc.check_remote_limits = document.getElementById('f_check_remote_limits').checked;
         fc.require_include_match = document.getElementById('f_require_include').checked;
         if (srcId === 'workana') {
           const mb = document.getElementById('f_max_bids').value;
@@ -816,7 +821,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
         markDirty();
       };
 
-      ['f_include', 'f_exclude', 'f_allowed_loc', 'f_exclude_loc', 'f_require_remote', 'f_require_include',
+      ['f_include', 'f_exclude', 'f_allowed_loc', 'f_exclude_loc', 'f_require_remote', 'f_check_remote_limits', 'f_require_include',
        'f_max_bids', 'f_min_budget', 'f_min_rating', 'f_verified_pay'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('change', syncFilters);

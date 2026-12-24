@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, replace
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
@@ -17,9 +18,13 @@ from .common import (
 LINKEDIN_GUEST_SEARCH_BASE = (
     "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 )
+LINKEDIN_GUEST_DETAIL_BASE = (
+    "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting"
+)
 
 _URN_ID_RE = re.compile(r"urn:li:jobPosting:(\d+)", re.IGNORECASE)
-_VIEW_ID_RE = re.compile(r"(?:/jobs/view/(?:[^/?#]*-)?|currentJobId=)(\d{5,})")
+_VIEW_ID_RE = re.compile(r"(?:/jobs/view/(?:[^/?#]*-)?|currentJobId=|jobPosting/)(\d{5,})")
+_SLUG_ID_RE = re.compile(r"^linkedin:(\d+)$", re.IGNORECASE)
 
 _MODALITY_TO_FWT: dict[str, str] = {
     "onsite": "1",
@@ -231,3 +236,116 @@ def parse_linkedin_payload(
         )
 
     return jobs
+
+
+@dataclass(frozen=True, slots=True)
+class LinkedInJobDetail:
+    description: str = ""
+    location: str = ""
+    workplace_type: str = ""
+
+
+def extract_linkedin_job_id(slug_or_url: str) -> str:
+    raw = clean_text(slug_or_url)
+    if not raw:
+        return ""
+    slug_match = _SLUG_ID_RE.match(raw)
+    if slug_match:
+        return slug_match.group(1)
+    url_match = _VIEW_ID_RE.search(raw)
+    if url_match:
+        return url_match.group(1)
+    return ""
+
+
+def build_linkedin_job_detail_url(job_id: str) -> str:
+    cleaned = clean_text(job_id)
+    if not cleaned:
+        return ""
+    return f"{LINKEDIN_GUEST_DETAIL_BASE}/{cleaned}"
+
+
+def _extract_block_text(element: object) -> str:
+    if element is None:
+        return ""
+    if hasattr(element, "find_all"):
+        for tag in element.find_all(["br", "p", "li", "h1", "h2", "h3", "h4", "div"]):
+            tag.append("\n")
+    raw_text = element.get_text(" ", strip=False) if hasattr(element, "get_text") else str(element)
+    lines: list[str] = []
+    for raw_line in raw_text.splitlines():
+        line = clean_text(raw_line)
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def parse_linkedin_job_detail_html(raw_html: str) -> LinkedInJobDetail:
+    if not raw_html or not raw_html.strip():
+        return LinkedInJobDetail()
+
+    soup = BeautifulSoup(raw_html, "html.parser")
+    desc_el = soup.select_one(
+        "div.show-more-less-html__markup, "
+        "section.show-more-less-html .show-more-less-html__markup, "
+        "div.description__text"
+    )
+    description = _extract_block_text(desc_el) if desc_el is not None else ""
+
+    loc_el = soup.select_one("span.topcard__flavor--bullet")
+    location = clean_text(loc_el.get_text(" ", strip=True)) if loc_el is not None else ""
+
+    workplace_type = ""
+    for item in soup.select("li.description__job-criteria-item"):
+        header_el = item.select_one("h3.description__job-criteria-subheader")
+        val_el = item.select_one("span.description__job-criteria-text")
+        header = clean_text(header_el.get_text(" ", strip=True)).lower() if header_el else ""
+        val = clean_text(val_el.get_text(" ", strip=True)) if val_el else ""
+        if not val:
+            continue
+        if any(k in header for k in ("workplace", "modalidad", "modalidade", "local de trabalho")):
+            workplace_type = val
+            break
+
+    return LinkedInJobDetail(
+        description=description,
+        location=location,
+        workplace_type=workplace_type,
+    )
+
+
+def enrich_linkedin_job(job: Job, detail: LinkedInJobDetail) -> Job:
+    description = detail.description.strip() or job.description
+    employment_type = job.employment_type
+    is_remote = job.is_remote
+    location_restrictions = job.location_restrictions
+    country = job.country
+
+    if detail.workplace_type:
+        wt_low = detail.workplace_type.lower()
+        if re.search(r"\b(?:hybrid|h[íi]brido)\b", wt_low):
+            employment_type = "Hybrid"
+            is_remote = False
+        elif re.search(r"\b(?:on-?site|presencial)\b", wt_low):
+            employment_type = "On-site"
+            is_remote = False
+        elif re.search(r"\b(?:remote|remoto|teletrabajo)\b", wt_low):
+            employment_type = "Remote"
+            is_remote = True
+
+    if detail.location and not location_restrictions:
+        detail_restrictions = normalize_location_restrictions([detail.location])
+        if detail_restrictions:
+            location_restrictions = detail_restrictions
+            country = detail.location
+
+    language = detect_language(job.title, description)
+    return replace(
+        job,
+        description=description,
+        employment_type=employment_type,
+        is_remote=is_remote,
+        location_restrictions=location_restrictions,
+        country=country,
+        language=language,
+    )
