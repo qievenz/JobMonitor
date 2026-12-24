@@ -1,0 +1,36 @@
+services:
+  job-monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: job-monitor
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      DB_PATH: /data/monitor.db
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8080"
+      TZ: America/Argentina/Buenos_Aires
+    ports:
+      - "8080:8080"
+    volumes:
+      - /data:/data
+      - /data/config.yaml:/app/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+        
+volumes:
+  periphery-keys:
