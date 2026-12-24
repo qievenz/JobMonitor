@@ -322,3 +322,108 @@ def test_remote_limits_detection_portuguese_example_and_variants() -> None:
     )
     assert evaluate_job(br_job, excl_filters).accepted is False
     assert len(detect_remote_restrictions(br_job, exclude_locations=("brasil",))) >= 1
+
+
+def test_layer1_and_layer2_core_title_years_and_oncall_filters() -> None:
+    from workana_monitor.filters import detect_on_call_requirement, extract_required_years
+
+    filters = FilterConfig(
+        max_bids=None,
+        core_keywords=("c#", ".net", "dotnet", "asp.net", "playwright"),
+        include_keywords=("kafka", "redis", "sql server", "postgresql", "docker"),
+        exclude_title_keywords=("dba", "java", "php", "sap"),
+        require_include_match=True,
+        require_remote=True,
+        check_remote_limits=True,
+        max_years_experience=8,
+        exclude_on_call=True,
+        allowed_locations=("worldwide", "latam", "argentina"),
+    )
+
+    # 1. Exact DBA offer from LinkedIn -> rejected by exclude_title_keyword:dba
+    dba_job = _make_job(
+        source="linkedin",
+        title="DBA Senior Freelance (SQL Server, MariaDB, PostgreSQL y Cloud)",
+        skills=("SQL Server", "PostgreSQL"),
+        description="Más de 10 años de experiencia como DBA en entornos productivos críticos. Disponibilidad de guardia 24x7.",
+        country="Argentina",
+        location_restrictions=("Argentina",),
+        is_remote=True,
+    )
+    res_dba = evaluate_job(dba_job, filters)
+    assert res_dba.accepted is False
+    assert res_dba.reject_reason == "exclude_title_keyword:dba"
+
+    # 2. Even without exclude_title_keywords, secondary skill "sql server" alone cannot pass core_keywords
+    no_title_excl = replace(filters, exclude_title_keywords=())
+    res_dba_core = evaluate_job(
+        replace(dba_job, description="SQL Server y PostgreSQL."),
+        no_title_excl,
+    )
+    assert res_dba_core.accepted is False
+    assert res_dba_core.reject_reason == "no_core_keyword_match"
+
+    # 3. JavaScript title must NOT match "java" in exclude_title_keywords; .NET mentioning DBA/Java in description PASSES
+    dotnet_mentioning_dba = _make_job(
+        source="linkedin",
+        title="Senior .NET Backend Engineer",
+        skills=(".NET", "Kafka", "SQL Server"),
+        description="Migrating legacy services from Java and collaborating with the DBA team. 5-10 años de experiencia en C#.",
+        country="Argentina",
+        location_restrictions=("Argentina",),
+        is_remote=True,
+    )
+    res_ok = evaluate_job(dotnet_mentioning_dba, filters)
+    assert res_ok.accepted is True
+    assert res_ok.matched_include_keywords == ("c#", ".net", "kafka", "sql server")
+
+    # 4. Years of experience extraction (ES / EN / PT + company-age false-positive guards)
+    assert extract_required_years("Más de 10 años de experiencia como DBA en entornos productivos.")[0] == 11
+    assert extract_required_years("10+ years of experience with C# and .NET")[0] == 10
+    assert extract_required_years("5-10 años de experiencia en backend")[0] == 5
+    assert extract_required_years("Mais de 9 anos de experiência em desenvolvimento")[0] == 10
+    assert extract_required_years("Somos una empresa con más de 15 años en el mercado.") is None
+    assert extract_required_years("Over 20 years serving enterprise clients worldwide.") is None
+
+    too_senior = _make_job(
+        source="linkedin",
+        title="Staff .NET Engineer",
+        skills=(".NET",),
+        description="Más de 10 años de experiencia en sistemas distribuidos.",
+        country="Argentina",
+        location_restrictions=("Argentina",),
+        is_remote=True,
+    )
+    res_years = evaluate_job(too_senior, filters)
+    assert res_years.accepted is False
+    assert res_years.reject_reason is not None
+    assert res_years.reject_reason.startswith("years_above_max:11>8:")
+
+    # 5. On-call detection + negation guard
+    assert detect_on_call_requirement("Disponibilidad de guardia 24x7 para incidentes P1.") is not None
+    assert detect_on_call_requirement("On-call rotation 24/7 required.") is not None
+    assert detect_on_call_requirement("Sin guardias ni turnos nocturnos.") is None
+    assert detect_on_call_requirement("No on-call required for this role.") is None
+
+    oncall_job = _make_job(
+        source="linkedin",
+        title="Senior .NET Engineer",
+        skills=(".NET",),
+        description="Soporte nivel 3 con disponibilidad de guardia 24x7.",
+        country="Argentina",
+        location_restrictions=("Argentina",),
+        is_remote=True,
+    )
+    res_oc = evaluate_job(oncall_job, filters)
+    assert res_oc.accepted is False
+    assert res_oc.reject_reason is not None
+    assert res_oc.reject_reason.startswith("on_call_required:")
+
+    # 6. Exact same offer with max_years_experience=8 (no title exclude, no core gate) rejects on years
+    years_only = FilterConfig(
+        max_bids=None,
+        include_keywords=("sql server",),
+        require_include_match=True,
+        max_years_experience=8,
+    )
+    assert evaluate_job(dba_job, years_only).reject_reason.startswith("years_above_max:11>8:")

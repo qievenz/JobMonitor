@@ -747,11 +747,19 @@ WEB_UI_HTML = """<!DOCTYPE html>
           </p>
           <div class="grid-2">
             <div class="field">
-              <label>Incluir keywords</label>
-              <textarea id="f_include" placeholder="c#, .net, kafka"></textarea>
+              <label>Keywords core (obligatorias si hay)</label>
+              <textarea id="f_core" placeholder="c#, .net, dotnet, playwright, esp32"></textarea>
             </div>
             <div class="field">
-              <label>Excluir keywords</label>
+              <label>Keywords secundarias (bonus)</label>
+              <textarea id="f_include" placeholder="kafka, redis, sql server, docker"></textarea>
+            </div>
+            <div class="field">
+              <label>Excluir en título</label>
+              <input id="f_exclude_title" type="text" value="${escapeHtml(formatList(fc.exclude_title_keywords))}" placeholder="dba, java, php, salesforce, sap" />
+            </div>
+            <div class="field">
+              <label>Excluir keywords (todo el texto)</label>
               <textarea id="f_exclude" placeholder="wordpress, shopify"></textarea>
             </div>
             <div class="field">
@@ -762,6 +770,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
               <label>Ubicaciones excluidas</label>
               <input id="f_exclude_loc" type="text" value="${escapeHtml(formatList(fc.exclude_locations))}" placeholder="us only, europe only" />
             </div>
+            <div class="field">
+              <label>Máx. años de experiencia</label>
+              <input id="f_max_years" type="number" min="1" max="30" value="${fc.max_years_experience ?? ''}" placeholder="sin límite" />
+            </div>
           </div>
           <div class="checks">
             <label class="check-label">
@@ -771,6 +783,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
             <label class="check-label">
               <input id="f_check_remote_limits" type="checkbox" ${fc.check_remote_limits !== false ? 'checked' : ''} />
               Detectar límites de remoto
+            </label>
+            <label class="check-label">
+              <input id="f_exclude_on_call" type="checkbox" ${fc.exclude_on_call ? 'checked' : ''} />
+              Excluir guardia 24x7 / on-call
             </label>
             <label class="check-label">
               <input id="f_require_include" type="checkbox" ${fc.require_include_match ? 'checked' : ''} />
@@ -799,15 +815,21 @@ WEB_UI_HTML = """<!DOCTYPE html>
 
     function bindSourceFormEvents(srcId) {
       const fc = ensureSourceFilter(srcId);
+      document.getElementById('f_core').value = formatList(fc.core_keywords);
       document.getElementById('f_include').value = formatList(fc.include_keywords);
       document.getElementById('f_exclude').value = formatList(fc.exclude_keywords);
       const syncFilters = () => {
+        fc.core_keywords = parseList(document.getElementById('f_core').value);
         fc.include_keywords = parseList(document.getElementById('f_include').value);
         fc.exclude_keywords = parseList(document.getElementById('f_exclude').value);
+        fc.exclude_title_keywords = parseList(document.getElementById('f_exclude_title').value);
         fc.allowed_locations = parseList(document.getElementById('f_allowed_loc').value);
         fc.exclude_locations = parseList(document.getElementById('f_exclude_loc').value);
+        const my = document.getElementById('f_max_years').value;
+        fc.max_years_experience = my === '' ? null : Number(my);
         fc.require_remote = document.getElementById('f_require_remote').checked;
         fc.check_remote_limits = document.getElementById('f_check_remote_limits').checked;
+        fc.exclude_on_call = document.getElementById('f_exclude_on_call').checked;
         fc.require_include_match = document.getElementById('f_require_include').checked;
         if (srcId === 'workana') {
           const mb = document.getElementById('f_max_bids').value;
@@ -821,7 +843,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
         markDirty();
       };
 
-      ['f_include', 'f_exclude', 'f_allowed_loc', 'f_exclude_loc', 'f_require_remote', 'f_check_remote_limits', 'f_require_include',
+      ['f_core', 'f_include', 'f_exclude', 'f_exclude_title', 'f_allowed_loc', 'f_exclude_loc',
+       'f_max_years', 'f_require_remote', 'f_check_remote_limits', 'f_exclude_on_call', 'f_require_include',
        'f_max_bids', 'f_min_budget', 'f_min_rating', 'f_verified_pay'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('change', syncFilters);
@@ -922,11 +945,14 @@ WEB_UI_HTML = """<!DOCTYPE html>
               <button class="sm" data-track-idx="${idx}" data-track-status="applied">Aplicado</button>
               <button class="sm danger" data-track-idx="${idx}" data-track-status="skipped">Descartar</button>
             </div>`;
+        const reasonHtml = (j.filter_status === 'filtered_out' && j.reject_reason)
+          ? `<br><small style="color:var(--muted)" title="${escapeHtml(j.reject_reason)}">${escapeHtml(j.reject_reason)}</small>`
+          : '';
         return `
         <tr>
           <td><span class="badge">${escapeHtml(j.source)}</span></td>
           <td>${titleHtml}${subMeta ? `<br><small style="color:var(--muted)">${subMeta}</small>` : ''}</td>
-          <td><span class="badge ${j.filter_status === 'notified' ? 'ok' : ''}">${escapeHtml(j.filter_status)}</span></td>
+          <td><span class="badge ${j.filter_status === 'notified' ? 'ok' : ''}">${escapeHtml(j.filter_status)}</span>${reasonHtml}</td>
           <td style="white-space:nowrap;color:var(--muted)">${escapeHtml((j.first_seen_at || '').slice(0, 16).replace('T', ' '))}</td>
           <td>${trackCell}</td>
         </tr>

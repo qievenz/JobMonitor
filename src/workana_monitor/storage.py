@@ -58,6 +58,7 @@ class JobStorage:
                 "modality",
                 "matched_keywords",
                 "posted_date",
+                "reject_reason",
             ):
                 if col_name not in columns:
                     self._conn.execute(
@@ -221,6 +222,7 @@ class JobStorage:
         notified: bool = False,
         filter_status: str = "pending",
         matched_keywords: tuple[str, ...] = (),
+        reject_reason: str | None = None,
     ) -> bool:
         """Insert a new job or update last_seen_at/bids_count and metadata. Returns True if newly inserted."""
         now = _utc_now_iso()
@@ -243,9 +245,9 @@ class JobStorage:
                             job_slug, url, title, search_name, source,
                             first_seen_at, last_seen_at, bids_count,
                             notified, filter_status,
-                            company, budget, location, modality, matched_keywords, posted_date
+                            company, budget, location, modality, matched_keywords, posted_date, reject_reason
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             job.slug,
@@ -264,6 +266,7 @@ class JobStorage:
                             modality,
                             kw_str,
                             posted,
+                            (reject_reason or "").strip(),
                         ),
                     )
                 return True
@@ -279,7 +282,8 @@ class JobStorage:
                         location = CASE WHEN ? != '' THEN ? ELSE location END,
                         modality = CASE WHEN ? != '' THEN ? ELSE modality END,
                         matched_keywords = CASE WHEN ? != '' THEN ? ELSE matched_keywords END,
-                        posted_date = CASE WHEN ? != '' THEN ? ELSE posted_date END
+                        posted_date = CASE WHEN ? != '' THEN ? ELSE posted_date END,
+                        reject_reason = CASE WHEN ? IS NOT NULL THEN ? ELSE reject_reason END
                     WHERE job_slug = ?
                     """,
                     (
@@ -297,6 +301,8 @@ class JobStorage:
                         kw_str,
                         posted,
                         posted,
+                        reject_reason,
+                        (reject_reason or "").strip(),
                         job.slug,
                     ),
                 )
@@ -313,16 +319,32 @@ class JobStorage:
                 (_utc_now_iso(), job_slug),
             )
 
-    def mark_filter_status(self, job_slug: str, status: str) -> None:
+    def mark_filter_status(
+        self,
+        job_slug: str,
+        status: str,
+        *,
+        reject_reason: str | None = None,
+    ) -> None:
         with self._lock, self._conn:
-            self._conn.execute(
-                """
-                UPDATE jobs
-                SET filter_status = ?, last_seen_at = ?
-                WHERE job_slug = ?
-                """,
-                (status, _utc_now_iso(), job_slug),
-            )
+            if reject_reason is None:
+                self._conn.execute(
+                    """
+                    UPDATE jobs
+                    SET filter_status = ?, last_seen_at = ?
+                    WHERE job_slug = ?
+                    """,
+                    (status, _utc_now_iso(), job_slug),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    UPDATE jobs
+                    SET filter_status = ?, reject_reason = ?, last_seen_at = ?
+                    WHERE job_slug = ?
+                    """,
+                    (status, reject_reason.strip(), _utc_now_iso(), job_slug),
+                )
 
     def can_send_block_alert(
         self,
@@ -381,7 +403,7 @@ class JobStorage:
                        j.first_seen_at, j.last_seen_at, j.bids_count,
                        j.notified, j.filter_status,
                        j.company, j.budget, j.location, j.modality,
-                       j.matched_keywords, j.posted_date,
+                       j.matched_keywords, j.posted_date, j.reject_reason,
                        a.id AS app_id, a.status AS app_status,
                        a.reason AS app_reason
                 FROM jobs j

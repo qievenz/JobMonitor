@@ -46,9 +46,13 @@ Edita `config.yaml` según tu perfil:
   - También puedes definir URLs rápidas vía variable de entorno `WORKANA_SEARCH_URLS` (separadas por coma).
 - **`filters`**:
   - `max_bids`: descarta proyectos que superen esta cantidad de propuestas actuales (solo aplica a fuentes con `bids_count`, como Workana). Usa `null` para no limitar.
+  - `core_keywords`: keywords principales obligatorias cuando `require_include_match: true` (ej. `c#`, `.net`, `dotnet`, `playwright`, `esp32`). Si se define, las `include_keywords` actúan como secundarias/bonus (suman al destacado, pero no alcanzan solas para dejar pasar ofertas como `"DBA + SQL Server"` o `"Java + Kafka"`).
   - `include_keywords`: destaca y etiqueta ofertas con coincidencias fuertes (`🔥 Match fuerte`) usando matching inteligente por límites de palabra (`c#`, `.net`, `dotnet`, `kafka`, `playwright`, `esp32`, etc.).
-  - `require_include_match`: si lo pasas a `true`, solo alertará ofertas que coincidan con al menos una keyword de `include_keywords` (recomendado en boards globales como Remote OK, Himalayas, WWR y Get on Board).
+  - `require_include_match`: si lo pasas a `true`, solo alertará ofertas que coincidan con al menos una keyword de `core_keywords` (si está definida) o de `include_keywords` (recomendado en boards globales como Remote OK, Himalayas, WWR y Get on Board).
+  - `exclude_title_keywords`: descarta por **título** con límites de palabra (ej. `dba`, `java`, `php`, `salesforce`, `sap`) sin afectar ofertas `.NET` que solo los mencionen en la descripción.
   - `exclude_keywords`: descarta ruido (`wordpress`, `shopify`, `1xbet`, `apuestas`, etc.).
+  - `max_years_experience`: tope opcional de años mínimos requeridos detectados en ES/EN/PT (ej. `8` descarta `"Más de 10 años de experiencia"` o `"10+ years of experience"`, ignorando antigüedad de la empresa).
+  - `exclude_on_call`: si es `true`, descarta ofertas que exijan `guardia 24x7`, `on-call` o `plantão` (con protección ante negaciones como `"no on-call"` / `"sin guardias"`).
   - `require_verified_payment`: si es `true`, exige método de pago verificado del cliente (aplica solo a Workana).
   - `require_remote`: si es `true`, descarta ofertas presenciales/no remotas (ej. en Get on Board).
   - `check_remote_limits`: si es `true` (default), inspecciona el texto completo de la oferta en ES/EN/PT para detectar límites ocultos en ofertas marcadas como remotas (modalidad híbrida/presencial, residencia/ciudades/países restringidos como `"Candidatos de ... também são considerados"`, o restricciones de autorización laboral como `W2 only` / `US citizen`). En LinkedIn, consulta además el detalle público de las ofertas candidatas nuevas antes de notificar.

@@ -178,8 +178,17 @@ class WorkanaMonitor:
                 result = evaluate_job(job, effective_filters)
                 if not result.accepted:
                     if not self._dry_run:
-                        self._storage.upsert_seen_job(job, notified=False, filter_status="filtered_out")
-                        self._storage.mark_filter_status(job.slug, "filtered_out")
+                        self._storage.upsert_seen_job(
+                            job,
+                            notified=False,
+                            filter_status="filtered_out",
+                            reject_reason=result.reject_reason or "",
+                        )
+                        self._storage.mark_filter_status(
+                            job.slug,
+                            "filtered_out",
+                            reject_reason=result.reject_reason or "",
+                        )
                     else:
                         logger.info(
                             "[DRY-RUN] FILTERED source=%s job=%s bids=%s reason=%s",
@@ -220,9 +229,16 @@ class WorkanaMonitor:
                                 if not result.accepted:
                                     if not self._dry_run:
                                         self._storage.upsert_seen_job(
-                                            job, notified=False, filter_status="filtered_out"
+                                            job,
+                                            notified=False,
+                                            filter_status="filtered_out",
+                                            reject_reason=result.reject_reason or "",
                                         )
-                                        self._storage.mark_filter_status(job.slug, "filtered_out")
+                                        self._storage.mark_filter_status(
+                                            job.slug,
+                                            "filtered_out",
+                                            reject_reason=result.reject_reason or "",
+                                        )
                                     else:
                                         logger.info(
                                             "[DRY-RUN] FILTERED source=%s job=%s bids=%s reason=%s",
@@ -270,6 +286,7 @@ class WorkanaMonitor:
                     notified=False,
                     filter_status="pending",
                     matched_keywords=result.matched_include_keywords,
+                    reject_reason="",
                 )
                 self._storage.ensure_application_from_job(
                     job,

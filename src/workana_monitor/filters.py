@@ -528,6 +528,121 @@ def parse_budget_usd_range(budget: str) -> tuple[float | None, float | None]:
     return (numbers[0], numbers[-1])
 
 
+_YEARS_UNIT_RE = r"(?:years?|yrs?|a[ñn]os?|anos?)"
+_YEARS_EXP_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"experienc(?:e|ia)|experi[êe]ncia|"
+    r"working|trabajando|trabalhando|atuando|desarrollando|desenvolvendo|building|"
+    r"como|as\s+(?:a|an|the)?\b|en\s+rol|in\s+(?:a\s+)?(?:similar|senior|production|software|backend|dba)"
+    r")\b",
+    re.IGNORECASE,
+)
+_COMPANY_AGE_RE = re.compile(
+    r"\b(?:"
+    r"in\s+business|in\s+the\s+market|en\s+el\s+mercado|no\s+mercado|"
+    r"serving\s+clients|of\s+history|de\s+trayectoria|de\s+historia|de\s+mercado|"
+    r"old\s+company|company\s+with|founded|fundada"
+    r")\b",
+    re.IGNORECASE,
+)
+_YEARS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # "más de 10 años de experiencia", "more than 10 years", "over 10 yrs", "mais de 10 anos"
+    (
+        "gt",
+        re.compile(
+            rf"(?:m[áa]s\s+de|more\s+than|over|mais\s+de|acima\s+de|superior\s+a)\s+"
+            rf"(?P<n>\d{{1,2}})\s*{_YEARS_UNIT_RE}\b",
+            re.IGNORECASE,
+        ),
+    ),
+    # "al menos 10 años", "mínimo 10 años", "at least 10 years", "minimum of 10 years", "pelo menos 10 anos"
+    (
+        "gte",
+        re.compile(
+            rf"(?:al\s+menos|m[íi]nimo(?:\s+de)?|at\s+least|min\.?(?:\s+of)?|minimum(?:\s+of)?|pelo\s+menos)\s+"
+            rf"(?P<n>\d{{1,2}})\s*\+?\s*{_YEARS_UNIT_RE}\b",
+            re.IGNORECASE,
+        ),
+    ),
+    # "8-10 años", "8 to 10 years", "8 a 10 anos" -> take lower bound
+    (
+        "gte",
+        re.compile(
+            rf"\b(?P<n>\d{{1,2}})\s*(?:-|–|—|to|a|hasta|at[ée])\s*\d{{1,2}}\s*\+?\s*{_YEARS_UNIT_RE}\b",
+            re.IGNORECASE,
+        ),
+    ),
+    # "10+ years", "+10 años", "10 o más años", "10 or more years", "10 ou mais anos"
+    (
+        "gte",
+        re.compile(
+            rf"(?:\+\s*(?P<n1>\d{{1,2}})\s*{_YEARS_UNIT_RE}\b|"
+            rf"\b(?P<n2>\d{{1,2}})\s*\+\s*{_YEARS_UNIT_RE}\b|"
+            rf"\b(?P<n3>\d{{1,2}})\s*(?:o\s+m[áa]s|or\s+more|ou\s+mais)\s*{_YEARS_UNIT_RE}\b)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_ON_CALL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:guardia(?:s)?\s*(?:24\s*[x/]\s*7|rotativ[oa]s?|pasiv[oa]s?|nocturn[oa]s?|de\s+soporte)?|"
+        r"disponibilidad(?:e)?\s+(?:de\s+guardia|24\s*[x/]\s*7)|"
+        r"turnos?\s+de\s+guardia|"
+        r"on[- ]call(?:\s+(?:rotation|support|duties|schedule|24\s*[x/]\s*7|shifts?))?|"
+        r"24\s*[x/]\s*7\s+(?:on[- ]call|support\s+rotation|guardia|plant[ãa]o)|"
+        r"plant[ãa]o(?:\s+(?:24\s*[x/]\s*7|de\s+suporte|rotativo))?|"
+        r"regime\s+de\s+plant[ãa]o|sobreaviso)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def extract_required_years(text: str) -> tuple[int, str] | None:
+    """Extract the highest minimum required years of experience mentioned in ES/EN/PT text."""
+    if not text or not text.strip():
+        return None
+    best: tuple[int, str] | None = None
+    for mode, pattern in _YEARS_PATTERNS:
+        for match in pattern.finditer(text):
+            raw_num = (
+                match.group("n")
+                if "n" in match.groupdict()
+                else (match.group("n1") or match.group("n2") or match.group("n3"))
+            )
+            if not raw_num:
+                continue
+            years = int(raw_num)
+            if years <= 0 or years > 30:
+                continue
+            window = text[max(0, match.start() - 35) : min(len(text), match.end() + 55)]
+            if _COMPANY_AGE_RE.search(window):
+                continue
+            if not _YEARS_EXP_CONTEXT_RE.search(window):
+                continue
+            if _is_negated(text, match.start(), match.end()):
+                continue
+            effective_min = years + 1 if mode == "gt" else years
+            excerpt = _clean_location_excerpt(match.group(0))
+            if best is None or effective_min > best[0]:
+                best = (effective_min, excerpt)
+    return best
+
+
+def detect_on_call_requirement(text: str) -> str | None:
+    """Detect mandatory on-call / guardia 24x7 requirements in ES/EN/PT text."""
+    if not text or not text.strip():
+        return None
+    for pattern in _ON_CALL_PATTERNS:
+        for match in pattern.finditer(text):
+            if _is_negated(text, match.start(), match.end()):
+                continue
+            excerpt = _clean_location_excerpt(match.group(0))
+            if excerpt:
+                return excerpt
+    return None
+
+
 def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
     if (
         filters.require_verified_payment
@@ -625,6 +740,13 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
         if part
     )
 
+    for kw in filters.exclude_title_keywords:
+        if _matches_keyword(kw, job.title, allow_substring=False):
+            return FilterResult(
+                accepted=False,
+                reject_reason=f"exclude_title_keyword:{kw}",
+            )
+
     for kw in filters.exclude_keywords:
         if _matches_keyword(kw, haystack, allow_substring=True):
             return FilterResult(
@@ -632,8 +754,35 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
                 reject_reason=f"exclude_keyword:{kw}",
             )
 
-    matched_includes: list[str] = []
-    seen_lower: set[str] = set()
+    if filters.max_years_experience is not None:
+        years_info = extract_required_years(f"{job.title}\n{job.description}")
+        if years_info is not None:
+            req_years, excerpt = years_info
+            if req_years > filters.max_years_experience:
+                return FilterResult(
+                    accepted=False,
+                    reject_reason=f"years_above_max:{req_years}>{filters.max_years_experience}:{excerpt}",
+                )
+
+    if filters.exclude_on_call:
+        on_call_excerpt = detect_on_call_requirement(f"{job.title}\n{job.description}")
+        if on_call_excerpt is not None:
+            return FilterResult(
+                accepted=False,
+                reject_reason=f"on_call_required:{on_call_excerpt}",
+            )
+
+    matched_core: list[str] = []
+    seen_core_lower: set[str] = set()
+    for kw in filters.core_keywords:
+        if kw.lower() in seen_core_lower:
+            continue
+        if _matches_keyword(kw, haystack, allow_substring=False):
+            seen_core_lower.add(kw.lower())
+            matched_core.append(kw)
+
+    matched_includes: list[str] = list(matched_core)
+    seen_lower: set[str] = set(seen_core_lower)
     for kw in filters.include_keywords:
         if kw.lower() in seen_lower:
             continue
@@ -641,8 +790,12 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
             seen_lower.add(kw.lower())
             matched_includes.append(kw)
 
-    if filters.require_include_match and not matched_includes:
-        return FilterResult(accepted=False, reject_reason="no_include_keyword_match")
+    if filters.require_include_match:
+        if filters.core_keywords:
+            if not matched_core:
+                return FilterResult(accepted=False, reject_reason="no_core_keyword_match")
+        elif not matched_includes:
+            return FilterResult(accepted=False, reject_reason="no_include_keyword_match")
 
     return FilterResult(
         accepted=True,

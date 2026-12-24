@@ -13,12 +13,16 @@ from .sources import SUPPORTED_SOURCES, infer_source_from_url, normalize_source_
 @dataclass(frozen=True, slots=True)
 class FilterConfig:
     max_bids: int | None = 10
+    core_keywords: tuple[str, ...] = ()
     include_keywords: tuple[str, ...] = ()
     exclude_keywords: tuple[str, ...] = ()
+    exclude_title_keywords: tuple[str, ...] = ()
     require_verified_payment: bool = False
     require_include_match: bool = False
     require_remote: bool = False
     check_remote_limits: bool = True
+    max_years_experience: int | None = None
+    exclude_on_call: bool = False
     allowed_locations: tuple[str, ...] = ()
     exclude_locations: tuple[str, ...] = ()
     min_budget_usd: int | None = None
@@ -123,6 +127,11 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
     max_bids_raw = data.get("max_bids", default.max_bids)
     max_bids = int(max_bids_raw) if max_bids_raw is not None else None
 
+    core_keywords = (
+        _to_str_tuple(data["core_keywords"])
+        if "core_keywords" in data
+        else default.core_keywords
+    )
     include_keywords = (
         _to_str_tuple(data["include_keywords"])
         if "include_keywords" in data
@@ -132,6 +141,11 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
         _to_str_tuple(data["exclude_keywords"])
         if "exclude_keywords" in data
         else default.exclude_keywords
+    )
+    exclude_title_keywords = (
+        _to_str_tuple(data["exclude_title_keywords"])
+        if "exclude_title_keywords" in data
+        else default.exclude_title_keywords
     )
     require_verified = bool(
         data.get("require_verified_payment", default.require_verified_payment)
@@ -144,6 +158,11 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
     )
     check_remote_limits = bool(
         data.get("check_remote_limits", default.check_remote_limits)
+    )
+    max_years_raw = data.get("max_years_experience", default.max_years_experience)
+    max_years_experience = int(max_years_raw) if max_years_raw not in (None, "") else None
+    exclude_on_call = bool(
+        data.get("exclude_on_call", default.exclude_on_call)
     )
     allowed_locations = (
         _to_str_tuple(data["allowed_locations"])
@@ -161,12 +180,16 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
     min_client_rating = float(min_rating_raw) if min_rating_raw is not None else None
     return FilterConfig(
         max_bids=max_bids,
+        core_keywords=core_keywords,
         include_keywords=include_keywords,
         exclude_keywords=exclude_keywords,
+        exclude_title_keywords=exclude_title_keywords,
         require_verified_payment=require_verified,
         require_include_match=require_include,
         require_remote=require_remote,
         check_remote_limits=check_remote_limits,
+        max_years_experience=max_years_experience,
+        exclude_on_call=exclude_on_call,
         allowed_locations=allowed_locations,
         exclude_locations=exclude_locations,
         min_budget_usd=min_budget_usd,
@@ -348,12 +371,16 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
 def filter_config_to_dict(fc: FilterConfig) -> dict[str, Any]:
     return {
         "max_bids": fc.max_bids,
+        "core_keywords": list(fc.core_keywords),
         "include_keywords": list(fc.include_keywords),
         "exclude_keywords": list(fc.exclude_keywords),
+        "exclude_title_keywords": list(fc.exclude_title_keywords),
         "require_verified_payment": fc.require_verified_payment,
         "require_include_match": fc.require_include_match,
         "require_remote": fc.require_remote,
         "check_remote_limits": fc.check_remote_limits,
+        "max_years_experience": fc.max_years_experience,
+        "exclude_on_call": fc.exclude_on_call,
         "allowed_locations": list(fc.allowed_locations),
         "exclude_locations": list(fc.exclude_locations),
         "min_budget_usd": fc.min_budget_usd,
@@ -426,6 +453,8 @@ def _parse_web_filter_dict(raw: dict[str, Any], base: FilterConfig) -> FilterCon
         cleaned["min_budget_usd"] = _parse_optional_int(cleaned["min_budget_usd"])
     if "min_client_rating" in cleaned:
         cleaned["min_client_rating"] = _parse_optional_float(cleaned["min_client_rating"])
+    if "max_years_experience" in cleaned:
+        cleaned["max_years_experience"] = _parse_optional_int(cleaned["max_years_experience"])
     return _parse_filter_config(cleaned, base=base)
 
 

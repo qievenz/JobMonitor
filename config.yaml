@@ -49,17 +49,32 @@ x-remote-board-filters: &remote_board_filters
   require_include_match: true
   require_remote: true
   check_remote_limits: true
-  include_keywords:
+  max_years_experience: null
+  exclude_on_call: true
+  core_keywords:
     - "c#"
     - ".net"
     - "dotnet"
     - "asp.net"
-    - "kafka"
-    - "redis"
-    - "sql server"
     - "playwright"
     - "scraping"
     - "esp32"
+  include_keywords:
+    - "kafka"
+    - "redis"
+    - "sql server"
+    - "postgresql"
+    - "docker"
+  exclude_title_keywords:
+    - "dba"
+    - "database administrator"
+    - "java"
+    - "php"
+    - "ruby"
+    - "rails"
+    - "salesforce"
+    - "sap"
+    - "abap"
   allowed_locations:
     - "worldwide"
     - "anywhere"

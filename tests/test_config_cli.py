@@ -27,6 +27,10 @@ def test_default_project_config_yaml_is_valid() -> None:
     assert himalayas_filters.require_include_match is True
     assert himalayas_filters.require_remote is True
     assert himalayas_filters.check_remote_limits is True
+    assert himalayas_filters.exclude_on_call is True
+    assert ".net" in himalayas_filters.core_keywords
+    assert "kafka" in himalayas_filters.include_keywords
+    assert "dba" in himalayas_filters.exclude_title_keywords
     assert "latam" in himalayas_filters.allowed_locations
     assert "argentina" in himalayas_filters.allowed_locations
     assert "remote" not in himalayas_filters.allowed_locations

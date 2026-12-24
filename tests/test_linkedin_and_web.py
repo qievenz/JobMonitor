@@ -716,7 +716,12 @@ def test_linkedin_detail_enrichment_filters_hidden_remote_limits() -> None:
         assert "GlobalCo" in sent_msg
         assert "Kafka" in sent_msg
         assert storage.get_job("linkedin:100001")["filter_status"] == "filtered_out"
+        assert "remote_limit:location:" in storage.get_job("linkedin:100001")["reject_reason"]
         assert storage.get_job("linkedin:100002")["filter_status"] == "notified"
+        assert storage.get_job("linkedin:100002")["reject_reason"] == ""
+        recent = storage.list_recent_jobs(limit=10, status="filtered_out")
+        assert len(recent) == 1
+        assert "Vera Cruz" in recent[0]["reject_reason"]
 
     # Circuit breaker: if detail endpoint blocks once, remaining candidate jobs skip detail fetch
     fetch_calls: list[str] = []
