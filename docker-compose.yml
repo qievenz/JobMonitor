@@ -1,9 +1,9 @@
 services:
-  job-monitor:
+  jobmonitor:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: job-monitor
+    container_name: jobmonitor
     restart: unless-stopped
     env_file:
       - path: .env

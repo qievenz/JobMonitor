@@ -1,10 +1,10 @@
 services:
-  job-monitor:
+  jobmonitor:
     image: ${IMAGE_REGISTRY:-192.168.0.102:5050/qievenz}/jobmonitor:latest
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: job-monitor
+    container_name: jobmonitor
     restart: unless-stopped
     env_file:
       - path: .env
