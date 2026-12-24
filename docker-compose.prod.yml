@@ -15,6 +15,13 @@ services:
       WEB_HOST: 0.0.0.0
       WEB_PORT: "8080"
       TZ: America/Argentina/Buenos_Aires
+      IMAP_HOST: ${IMAP_HOST:-imap.gmail.com}
+      IMAP_PORT: ${IMAP_PORT:-993}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+      IMAP_MAILBOX: ${IMAP_MAILBOX:-INBOX}
+      EMAIL_LOOKBACK_DAYS: ${EMAIL_LOOKBACK_DAYS:-7}
+      EMAIL_NOTIFY_TELEGRAM: ${EMAIL_NOTIFY_TELEGRAM:-true}
     ports:
       - "8080:8080"
     volumes:
