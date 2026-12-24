@@ -110,6 +110,16 @@ class JobStorage:
                     self._conn.execute(
                         f"ALTER TABLE applications ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
                     )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS processed_emails (
+                    message_id TEXT PRIMARY KEY,
+                    processed_at TEXT NOT NULL,
+                    matched_app_id INTEGER,
+                    detected_status TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
         self.sync_jobs_to_applications(include_seeded=False)
 
     def close(self) -> None:
@@ -736,3 +746,43 @@ class JobStorage:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM applications WHERE id = ?", (app_id,))
             return cur.rowcount > 0
+
+    def list_active_applications(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, job_slug, title, company, source, url,
+                       status, reason, notes,
+                       applied_at, contacted_at, interview_at, updated_at
+                FROM applications
+                WHERE status IN ('applied', 'contacted', 'interview')
+                ORDER BY updated_at DESC, id DESC
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def is_email_processed(self, message_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM processed_emails WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            return row is not None
+
+    def mark_email_processed(
+        self,
+        message_id: str,
+        *,
+        matched_app_id: int | None = None,
+        detected_status: str = "",
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO processed_emails (
+                    message_id, processed_at, matched_app_id, detected_status
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                (message_id, _utc_now_iso(), matched_app_id, detected_status),
+            )

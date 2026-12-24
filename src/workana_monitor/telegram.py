@@ -171,6 +171,44 @@ def format_seed_message(
     )
 
 
+def format_email_status_message(
+    *,
+    title: str,
+    company: str,
+    source: str,
+    url: str,
+    new_status: str,
+    subject: str,
+    sender: str,
+) -> str:
+    status_labels = {
+        "contacted": ("📩", "Contacto"),
+        "interview": ("📅", "Entrevista"),
+        "rejected": ("❌", "Rechazado"),
+    }
+    icon, label = status_labels.get(new_status, ("🔔", new_status))
+    safe_title = html.escape(title, quote=True)
+    safe_url = html.escape(url, quote=True) if url else ""
+    title_line = f'<b><a href="{safe_url}">{safe_title}</a></b>' if safe_url else f"<b>{safe_title}</b>"
+    lines = [
+        f"{icon} <b>Actualización automática: {html.escape(label, quote=True)}</b>",
+        title_line,
+    ]
+    meta_parts: list[str] = []
+    if company:
+        meta_parts.append(html.escape(company, quote=True))
+    if source:
+        meta_parts.append(html.escape(display_source_name(source), quote=True))
+    if meta_parts:
+        lines.append(" · ".join(meta_parts))
+    lines.append("")
+    if sender:
+        lines.append(f"👤 <b>De:</b> {html.escape(truncate_text(sender, 120), quote=True)}")
+    if subject:
+        lines.append(f"✉️ <b>Asunto:</b> {html.escape(truncate_text(subject, 160), quote=True)}")
+    return "\n".join(lines)
+
+
 def format_block_alert_message(
     *,
     url: str,

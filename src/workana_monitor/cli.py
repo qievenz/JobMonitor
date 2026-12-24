@@ -9,6 +9,7 @@ import threading
 from datetime import datetime, timezone
 
 from .config import MonitorConfig, apply_web_config, load_config
+from .email_tracker import EmailTracker
 from .fetcher import WorkanaFetcher
 from .monitor import WorkanaMonitor
 from .sources import display_source_name
@@ -166,6 +167,24 @@ def main(argv: list[str] | None = None) -> int:
             args.dry_run,
         )
 
+        email_tracker = (
+            EmailTracker(
+                config=active_config.email,
+                storage=storage,
+                notifier=notifier,
+            )
+            if active_config.email.enabled
+            else None
+        )
+        if email_tracker is not None:
+            logger.info(
+                "Gmail IMAP tracking enabled (host=%s, mailbox=%s, lookback=%dd, telegram=%s)",
+                active_config.email.host,
+                active_config.email.mailbox,
+                active_config.email.lookback_days,
+                active_config.email.notify_telegram,
+            )
+
         monitor = WorkanaMonitor(
             config=active_config,
             storage=storage,
@@ -173,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             notifier=notifier,
             dry_run=args.dry_run,
             sleep_fn=lambda sec: stop_event.wait(timeout=sec),
+            email_tracker=email_tracker,
         )
 
         web_server: ConfigWebServer | None = None

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .config import MonitorConfig
+from .email_tracker import EmailTracker
 from .fetcher import WorkanaFetcher, compute_backoff_seconds
 from .filters import evaluate_job
 from .models import FetchBlockedError, FetchNetworkError, ParseError
@@ -32,6 +33,7 @@ class CycleStats:
     jobs_filtered: int = 0
     jobs_notified: int = 0
     jobs_notify_failed: int = 0
+    emails_updated: int = 0
     recommended_backoff_seconds: int = 0
 
 
@@ -45,6 +47,7 @@ class WorkanaMonitor:
         *,
         dry_run: bool = False,
         sleep_fn: Callable[[float], None] = time.sleep,
+        email_tracker: EmailTracker | None = None,
     ) -> None:
         self._config = config
         self._config_lock = threading.RLock()
@@ -53,6 +56,7 @@ class WorkanaMonitor:
         self._notifier = notifier
         self._dry_run = dry_run
         self._sleep = sleep_fn
+        self._email_tracker = email_tracker
         self._consecutive_blocks = 0
 
     def get_config(self) -> MonitorConfig:
@@ -263,6 +267,18 @@ class WorkanaMonitor:
             if self._consecutive_blocks > 0:
                 logger.info("Access restored; resetting consecutive block counter.")
             self._consecutive_blocks = 0
+
+        if not self._dry_run and self._email_tracker is not None:
+            email_stats = self._email_tracker.check_once()
+            stats.emails_updated = email_stats.updated
+            if email_stats.checked or email_stats.updated or email_stats.errors:
+                logger.info(
+                    "Email check finished: checked=%d matched=%d updated=%d errors=%d",
+                    email_stats.checked,
+                    email_stats.matched,
+                    email_stats.updated,
+                    email_stats.errors,
+                )
 
         return stats
 

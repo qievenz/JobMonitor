@@ -187,3 +187,11 @@ web:
   enabled: true
   host: "0.0.0.0"
   port: 8080
+
+# Seguimiento automático de respuestas en Gmail (credenciales solo vía .env: IMAP_USER / IMAP_PASSWORD)
+email:
+  host: "imap.gmail.com"
+  port: 993
+  mailbox: "INBOX"
+  lookback_days: 7
+  notify_telegram: true

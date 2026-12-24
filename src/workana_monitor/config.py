@@ -56,6 +56,18 @@ class TelegramConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class EmailConfig:
+    enabled: bool = False
+    host: str = "imap.gmail.com"
+    port: int = 993
+    user: str = ""
+    password: str = ""
+    mailbox: str = "INBOX"
+    lookback_days: int = 7
+    notify_telegram: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class MonitorConfig:
     searches: tuple[SearchConfig, ...]
     filters: FilterConfig
@@ -82,6 +94,7 @@ class MonitorConfig:
     web_enabled: bool = True
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    email: EmailConfig = field(default_factory=EmailConfig)
 
     def effective_filters(self, search: SearchConfig) -> FilterConfig:
         if search.filters is not None:
@@ -254,6 +267,42 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
     web_host = os.getenv("WEB_HOST") or str(web_raw.get("host", "0.0.0.0"))
     web_port = int(os.getenv("WEB_PORT") or web_raw.get("port", 8080))
 
+    email_raw = raw_data.get("email") or {}
+    imap_user = os.getenv("IMAP_USER", "").strip()
+    imap_password = os.getenv("IMAP_PASSWORD", "").strip()
+    email_enabled_env = os.getenv("EMAIL_ENABLED", "").strip().lower()
+    if email_enabled_env in {"0", "false", "no", "off"}:
+        email_enabled = False
+    elif email_enabled_env in {"1", "true", "yes", "on"}:
+        email_enabled = bool(imap_user and imap_password)
+    else:
+        email_enabled = bool(
+            email_raw.get("enabled", bool(imap_user and imap_password))
+            and imap_user
+            and imap_password
+        )
+    notify_tg_env = os.getenv("EMAIL_NOTIFY_TELEGRAM", "").strip().lower()
+    if notify_tg_env in {"0", "false", "no", "off"}:
+        email_notify_tg = False
+    elif notify_tg_env in {"1", "true", "yes", "on"}:
+        email_notify_tg = True
+    else:
+        email_notify_tg = bool(email_raw.get("notify_telegram", True))
+
+    email_cfg = EmailConfig(
+        enabled=email_enabled,
+        host=os.getenv("IMAP_HOST") or str(email_raw.get("host", "imap.gmail.com")),
+        port=int(os.getenv("IMAP_PORT") or email_raw.get("port", 993)),
+        user=imap_user,
+        password=imap_password,
+        mailbox=os.getenv("IMAP_MAILBOX") or str(email_raw.get("mailbox", "INBOX")),
+        lookback_days=max(
+            1,
+            int(os.getenv("EMAIL_LOOKBACK_DAYS") or email_raw.get("lookback_days", 7)),
+        ),
+        notify_telegram=email_notify_tg,
+    )
+
     return MonitorConfig(
         searches=active_searches,
         all_searches=searches,
@@ -287,6 +336,7 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
         web_enabled=web_enabled,
         web_host=web_host,
         web_port=web_port,
+        email=email_cfg,
     )
 
 
