@@ -422,6 +422,7 @@ class EmailTracker:
         ).strftime("%d-%b-%Y")
 
         imap: imaplib.IMAP4_SSL | None = None
+        last_error = ""
         try:
             imap = imaplib.IMAP4_SSL(self._config.host, self._config.port, timeout=20)
             imap.login(self._config.user, self._config.password)
@@ -530,6 +531,7 @@ class EmailTracker:
                     logger.warning("Error processing email item: %s", exc)
         except Exception as exc:
             stats.errors += 1
+            last_error = str(exc)
             logger.error("Gmail IMAP check failed: %s", exc)
         finally:
             if imap is not None:
@@ -537,5 +539,15 @@ class EmailTracker:
                     imap.logout()
                 except Exception:
                     pass
+            self._storage.save_email_status(
+                {
+                    "last_check_at": datetime.now(timezone.utc).isoformat(),
+                    "checked": stats.checked,
+                    "matched": stats.matched,
+                    "updated": stats.updated,
+                    "errors": stats.errors,
+                    "last_error": last_error,
+                }
+            )
 
         return stats

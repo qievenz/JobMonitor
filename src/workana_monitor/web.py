@@ -151,11 +151,22 @@ class ConfigWebServer:
                 if path == "/api/config":
                     with owner._lock:
                         cfg = owner._get_current_config()
+                        email_state = owner._storage.get_email_status()
                         payload = {
                             "sources": owner._ordered_sources(),
                             "config": export_web_config(cfg),
                             "has_override": owner._storage.get_web_config() is not None,
                             "stats": owner._storage.get_source_stats(),
+                            "email_status": {
+                                "enabled": cfg.email.enabled,
+                                "host": cfg.email.host,
+                                "mailbox": cfg.email.mailbox,
+                                "last_check_at": email_state.get("last_check_at", ""),
+                                "checked": email_state.get("checked", 0),
+                                "matched": email_state.get("matched", 0),
+                                "updated": email_state.get("updated", 0),
+                                "last_error": email_state.get("last_error", ""),
+                            },
                         }
                     self._send_json(HTTPStatus.OK, payload)
                     return

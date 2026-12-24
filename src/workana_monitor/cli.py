@@ -20,13 +20,26 @@ from .web import ConfigWebServer
 logger = logging.getLogger(__name__)
 
 
+class _LoggerNameFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name.startswith("workana_monitor"):
+            record.name = "job_monitor" + record.name[len("workana_monitor"):]
+        return True
+
+
 def _configure_logging(level_name: str) -> None:
     level = getattr(logging, level_name.upper(), logging.INFO)
+    handler = logging.StreamHandler(sys.stdout)
+    handler.addFilter(_LoggerNameFilter())
+    handler.setFormatter(
+        logging.Formatter(
+            fmt="%(asctime)s %(levelname)-8s [%(name)s] %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%S%z",
+        )
+    )
     logging.basicConfig(
         level=level,
-        format="%(asctime)s %(levelname)-8s [%(name)s] %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S%z",
-        stream=sys.stdout,
+        handlers=[handler],
         force=True,
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)

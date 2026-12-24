@@ -786,3 +786,16 @@ class JobStorage:
                 """,
                 (message_id, _utc_now_iso(), matched_app_id, detected_status),
             )
+
+    def get_email_status(self) -> dict[str, Any]:
+        raw = self.get_state("email_status")
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def save_email_status(self, payload: dict[str, Any]) -> None:
+        self.set_state("email_status", json.dumps(payload, ensure_ascii=False))

@@ -334,6 +334,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
     <div class="brand">
       <h1>JobMonitor</h1>
       <span id="overrideBadge" class="badge">Cargando...</span>
+      <span id="emailBadge" class="badge" title="Estado de seguimiento por Gmail">Mail: ...</span>
     </div>
     <div class="actions">
       <button id="btnRunNow" title="Ejecuta un ciclo ahora">Ejecutar</button>
@@ -559,6 +560,25 @@ WEB_UI_HTML = """<!DOCTYPE html>
       const badge = document.getElementById('overrideBadge');
       badge.textContent = state.hasOverride ? 'Web activa' : 'YAML base';
       badge.className = 'badge ' + (state.hasOverride ? 'ok' : 'warn');
+      const eb = document.getElementById('emailBadge');
+      const es = data.email_status || {};
+      if (!es.enabled) {
+        eb.textContent = 'Mail: off';
+        eb.className = 'badge';
+        eb.title = 'Definí IMAP_USER e IMAP_PASSWORD en .env para activar';
+      } else if (es.last_error) {
+        eb.textContent = 'Mail: error';
+        eb.className = 'badge danger';
+        eb.title = es.last_error;
+      } else if (es.last_check_at) {
+        eb.textContent = 'Mail: OK';
+        eb.className = 'badge ok';
+        eb.title = `Último chequeo: ${es.last_check_at.slice(0, 19).replace('T', ' ')} UTC · ${es.checked || 0} leídos · ${es.updated || 0} act.`;
+      } else {
+        eb.textContent = 'Mail: listo';
+        eb.className = 'badge info';
+        eb.title = `Activo (${es.host || 'imap.gmail.com'}). Esperando próximo ciclo.`;
+      }
       updateHeaderControls();
       await loadApplications(false);
       renderNav();
