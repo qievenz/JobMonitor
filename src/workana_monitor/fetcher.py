@@ -35,6 +35,9 @@ class WorkanaFetcher:
             transport=transport,
         )
 
+    def set_timeout(self, timeout_seconds: float) -> None:
+        self._client.timeout = httpx.Timeout(max(1.0, float(timeout_seconds)))
+
     def close(self) -> None:
         self._client.close()
 

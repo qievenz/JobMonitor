@@ -378,6 +378,96 @@ WEB_UI_HTML = """<!DOCTYPE html>
       background: linear-gradient(90deg, var(--accent), #22c55e);
       transition: width 0.35s ease;
     }
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .mode-card {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      border-radius: 10px;
+      padding: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .mode-card:hover { border-color: var(--accent); }
+    .mode-card.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.12);
+    }
+    .mode-card strong { display: block; font-size: 0.92rem; margin-bottom: 3px; }
+    .mode-card span { display: block; font-size: 0.78rem; color: var(--muted); }
+    .day-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .day-chip {
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .day-chip.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.18);
+      color: #fff;
+    }
+    .time-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #e0f2fe;
+    }
+    .time-chip button {
+      border: none;
+      background: transparent;
+      color: #bae6fd;
+      padding: 0 2px;
+      font-size: 0.9rem;
+      line-height: 1;
+    }
+    .time-chip button:hover { color: #fca5a5; }
+    .sched-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .sched-pill:hover { border-color: var(--accent); color: var(--text); }
+    .src-check-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin: 8px 0 12px;
+    }
+    input[type="time"] {
+      width: auto;
+      min-width: 118px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      font-size: 0.875rem;
+      font-family: inherit;
+    }
   </style>
 </head>
 <body>
@@ -388,12 +478,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
       <span id="emailBadge" class="badge" title="Estado de seguimiento por Gmail">Mail: ...</span>
     </div>
     <div class="actions">
+      <button id="schedBadgeBtn" class="sched-pill" type="button" title="Abrir programación y opciones de ejecución">Programación: ...</button>
       <button id="btnRunNow" title="Ejecuta un ciclo ahora">Ejecutar</button>
+      <button id="btnCancelRun" class="danger hidden" title="Cancela el ciclo actual">Cancelar</button>
       <span id="configActions" class="actions hidden">
-        <label class="poll-inline">
-          Intervalo (s):
-          <input id="pollInterval" type="number" min="30" step="10" value="300" />
-        </label>
         <button id="btnReset" class="danger" title="Vuelve a config.yaml">Restaurar</button>
         <button id="btnSave" class="primary">Guardar</button>
       </span>
@@ -428,6 +516,11 @@ WEB_UI_HTML = """<!DOCTYPE html>
       <button id="navOllama" class="nav-item">
         <span>IA / Ollama</span>
         <span id="ollamaNavBadge" class="nav-meta">OFF</span>
+      </button>
+      <div class="nav-section">Sistema</div>
+      <button id="navSchedule" class="nav-item">
+        <span>Ejecución</span>
+        <span id="scheduleNavBadge" class="nav-meta">5m</span>
       </button>
       <div class="nav-section">Fuentes</div>
       <div id="sourceNav"></div>
@@ -552,8 +645,11 @@ WEB_UI_HTML = """<!DOCTYPE html>
       rejected: { label: 'Rechazado', cls: 'danger' },
     };
 
+    const DAY_LABELS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
     const state = {
       sources: [],
+      timezones: [],
       config: null,
       stats: {},
       hasOverride: false,
@@ -571,6 +667,13 @@ WEB_UI_HTML = """<!DOCTYPE html>
       defaultOllamaProfile: '',
       ollamaModels: [],
       pendingReasonAction: null,
+      lastStatus: null,
+      manualRunOptions: {
+        sources: null,
+        dry_run: false,
+        skip_llm: false,
+        skip_email: false,
+      },
     };
 
     function showToast(msg, isError = false) {
@@ -615,20 +718,115 @@ WEB_UI_HTML = """<!DOCTYPE html>
       updateHeaderControls();
     }
 
+    function formatIntervalShort(seconds) {
+      const s = Math.max(30, Number(seconds) || 300);
+      if (s % 3600 === 0) return `${s / 3600}h`;
+      if (s % 60 === 0) return `${s / 60}m`;
+      return `${s}s`;
+    }
+
+    function ensureScheduleConfig() {
+      if (!state.config.schedule) {
+        state.config.schedule = {
+          mode: 'interval',
+          times: ['09:00', '13:00', '18:00'],
+          days: [0, 1, 2, 3, 4, 5, 6],
+          timezone: 'local',
+          run_on_startup: true,
+          active_window_enabled: false,
+          active_window_start: '08:00',
+          active_window_end: '22:00',
+        };
+      }
+      return state.config.schedule;
+    }
+
+    function ensureExecutionConfig() {
+      if (!state.config.execution) {
+        state.config.execution = {
+          poll_interval_seconds: state.config.poll_interval_seconds || 300,
+          poll_jitter_seconds: 30,
+          inter_search_delay_seconds: 2.5,
+          request_timeout_seconds: 20,
+          seed_on_first_run: true,
+          notify_on_startup_seed: true,
+          backoff_base_seconds: 60,
+          backoff_max_seconds: 3600,
+          block_alert_cooldown_seconds: 3600,
+          description_max_chars: 280,
+        };
+      }
+      return state.config.execution;
+    }
+
+    function scheduleSummaryShort() {
+      if (!state.config) return '...';
+      const sc = ensureScheduleConfig();
+      const ex = ensureExecutionConfig();
+      if (sc.mode === 'manual') return 'Manual';
+      if (sc.mode === 'daily') {
+        const times = sc.times || [];
+        if (times.length === 1) return times[0];
+        return `${times.length}×/día`;
+      }
+      return formatIntervalShort(ex.poll_interval_seconds || state.config.poll_interval_seconds);
+    }
+
+    function scheduleSummaryHeader() {
+      if (!state.config) return '...';
+      const sc = ensureScheduleConfig();
+      const ex = ensureExecutionConfig();
+      if (sc.mode === 'manual') return 'Solo manual (pausado)';
+      if (sc.mode === 'daily') {
+        const times = (sc.times || []).slice(0, 3).join(', ');
+        const more = (sc.times || []).length > 3 ? ` +${sc.times.length - 3}` : '';
+        return times ? `Horarios: ${times}${more}` : 'Sin horarios';
+      }
+      const short = formatIntervalShort(ex.poll_interval_seconds || state.config.poll_interval_seconds);
+      return sc.active_window_enabled
+        ? `Cada ${short} (${sc.active_window_start}–${sc.active_window_end})`
+        : `Cada ${short}`;
+    }
+
+    function formatNextRunText(isoUtc) {
+      if (!isoUtc) return '';
+      const dt = new Date(isoUtc);
+      if (Number.isNaN(dt.getTime())) return '';
+      const diffSec = Math.max(0, Math.round((dt.getTime() - Date.now()) / 1000));
+      let rel = '';
+      if (diffSec < 60) rel = `en ${diffSec}s`;
+      else if (diffSec < 3600) rel = `en ${Math.round(diffSec / 60)}m`;
+      else {
+        const h = Math.floor(diffSec / 3600);
+        const m = Math.round((diffSec % 3600) / 60);
+        rel = m > 0 ? `en ${h}h ${m}m` : `en ${h}h`;
+      }
+      const localStr = dt.toLocaleString('es-AR', {
+        weekday: 'short',
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      return `${localStr} (${rel})`;
+    }
+
     async function loadConfig() {
       const res = await fetch('/api/config');
       if (!res.ok) throw new Error('Error al cargar configuración');
       const data = await res.json();
       state.sources = data.sources || [];
+      state.timezones = data.timezones || [{ id: 'local', label: 'Hora del sistema (local)' }, { id: 'UTC', label: 'UTC' }];
       state.config = data.config;
+      ensureScheduleConfig();
+      ensureExecutionConfig();
       state.stats = data.stats || {};
       state.hasOverride = !!data.has_override;
       state.defaultOllamaProfile = data.default_ollama_profile || '';
       state.dirtyConfig = false;
-      if (!state.sources.some(s => s.id === state.activeTab) && !['__activity__', '__apps__', '__ollama__'].includes(state.activeTab)) {
+      if (!state.sources.some(s => s.id === state.activeTab) && !['__activity__', '__apps__', '__ollama__', '__schedule__'].includes(state.activeTab)) {
         state.activeTab = '__apps__';
       }
-      document.getElementById('pollInterval').value = state.config.poll_interval_seconds || 300;
       const badge = document.getElementById('overrideBadge');
       badge.textContent = state.hasOverride ? 'Web activa' : 'YAML base';
       badge.className = 'badge ' + (state.hasOverride ? 'ok' : 'warn');
@@ -705,6 +903,20 @@ WEB_UI_HTML = """<!DOCTYPE html>
         const olOn = Boolean(state.config?.ollama?.enabled && state.config?.ollama?.url);
         olBadge.textContent = olOn ? 'ON' : 'OFF';
         olBadge.style.color = olOn ? '#86efac' : '';
+      }
+      const navSched = document.getElementById('navSchedule');
+      if (navSched) {
+        navSched.className = 'nav-item' + (state.activeTab === '__schedule__' ? ' active' : '');
+      }
+      const schedBadge = document.getElementById('scheduleNavBadge');
+      if (schedBadge) {
+        schedBadge.textContent = scheduleSummaryShort();
+        const isManual = state.config?.schedule?.mode === 'manual';
+        schedBadge.style.color = isManual ? '#fde68a' : '#7dd3fc';
+      }
+      const schedPill = document.getElementById('schedBadgeBtn');
+      if (schedPill) {
+        schedPill.textContent = scheduleSummaryHeader();
       }
 
       state.sources.forEach(src => {
@@ -975,6 +1187,423 @@ WEB_UI_HTML = """<!DOCTYPE html>
       };
     }
 
+    function intervalToValueUnit(seconds) {
+      const s = Math.max(30, Number(seconds) || 300);
+      if (s % 3600 === 0 && s >= 3600) return { value: s / 3600, unit: 3600 };
+      if (s % 60 === 0 && s >= 60) return { value: s / 60, unit: 60 };
+      return { value: s, unit: 1 };
+    }
+
+    function renderScheduleConfig() {
+      const sc = ensureScheduleConfig();
+      const ex = ensureExecutionConfig();
+      const iv = intervalToValueUnit(ex.poll_interval_seconds || state.config.poll_interval_seconds || 300);
+      const tzOptions = (state.timezones || [])
+        .map(t => `<option value="${escapeHtml(t.id)}" ${sc.timezone === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`)
+        .join('');
+      const selectedDays = new Set(sc.days || []);
+      const dayButtons = DAY_LABELS.map((lbl, idx) =>
+        `<button type="button" class="day-chip ${selectedDays.has(idx) ? 'active' : ''}" data-day="${idx}">${lbl}</button>`
+      ).join('');
+
+      const timeChips = (sc.times || []).map(t =>
+        `<span class="time-chip">${escapeHtml(t)} <button type="button" class="rm-time" data-time="${escapeHtml(t)}" title="Quitar">×</button></span>`
+      ).join('') || '<span class="hint" style="margin:0;">Sin horarios agregados.</span>';
+
+      const st = state.lastStatus || {};
+      const nextRunLabel = st.running
+        ? 'Ejecutándose ahora…'
+        : (st.next_run_at ? formatNextRunText(st.next_run_at) : (sc.mode === 'manual' ? 'Pausado (solo manual)' : 'Se calculará al guardar'));
+
+      const intervalSection = `
+        <div class="grid-2" style="margin-top:8px;">
+          <div class="field">
+            <label>Ejecutar cada</label>
+            <div style="display:flex;gap:8px;">
+              <input id="sc_iv_val" type="number" min="1" step="1" value="${iv.value}" style="flex:1;" />
+              <select id="sc_iv_unit" style="width:140px;">
+                <option value="1" ${iv.unit === 1 ? 'selected' : ''}>Segundos</option>
+                <option value="60" ${iv.unit === 60 ? 'selected' : ''}>Minutos</option>
+                <option value="3600" ${iv.unit === 3600 ? 'selected' : ''}>Horas</option>
+              </select>
+            </div>
+            <small id="sc_iv_hint">Equivale a ${ex.poll_interval_seconds || 300} segundos (mínimo 30s).</small>
+          </div>
+          <div class="field">
+            <label>Variación aleatoria ± (segundos)</label>
+            <input id="ex_jitter" type="number" min="0" max="3600" step="5" value="${ex.poll_jitter_seconds ?? 30}" />
+            <small>Jitter anti-patrón para no consultar siempre en el mismo segundo exacto.</small>
+          </div>
+        </div>
+        <div class="chip-row" style="margin-bottom:14px;">
+          ${[[60,'1 min'],[300,'5 min'],[900,'15 min'],[1800,'30 min'],[3600,'1 h'],[7200,'2 h'],[14400,'4 h'],[21600,'6 h'],[43200,'12 h'],[86400,'24 h']]
+            .map(([sec, lbl]) => `<button type="button" class="chip iv-preset" data-sec="${sec}">${lbl}</button>`).join('')}
+        </div>
+        <div class="checks">
+          <label class="check-label">
+            <input id="sc_win_enabled" type="checkbox" ${sc.active_window_enabled ? 'checked' : ''} />
+            Limitar a una franja horaria
+          </label>
+        </div>
+        <div id="sc_win_fields" class="grid-2 ${sc.active_window_enabled ? '' : 'hidden'}">
+          <div class="field">
+            <label>Desde</label>
+            <input id="sc_win_start" type="time" value="${escapeHtml(sc.active_window_start || '08:00')}" />
+          </div>
+          <div class="field">
+            <label>Hasta</label>
+            <input id="sc_win_end" type="time" value="${escapeHtml(sc.active_window_end || '22:00')}" />
+            <small>Si "Hasta" es menor que "Desde", la franja cruza la medianoche (ej. 22:00–06:00).</small>
+          </div>
+        </div>
+      `;
+
+      const dailySection = `
+        <div class="field" style="margin-top:8px;">
+          <label>Horarios programados (24h)</label>
+          <div id="sc_times_list" class="chip-row" style="margin-bottom:8px;">${timeChips}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <input id="sc_new_time" type="time" value="09:00" />
+            <button id="btnAddTime" type="button" class="sm primary">+ Agregar horario</button>
+          </div>
+        </div>
+        <div class="chip-row" style="margin-bottom:10px;">
+          <button type="button" class="chip time-preset" data-times="09:00">1×/día (09:00)</button>
+          <button type="button" class="chip time-preset" data-times="09:00,18:00">2×/día (09:00, 18:00)</button>
+          <button type="button" class="chip time-preset" data-times="09:00,13:00,18:00">3×/día (09:00, 13:00, 18:00)</button>
+          <button type="button" class="chip time-preset" data-times="08:00,12:00,16:00,20:00">4×/día (08–20h)</button>
+        </div>
+      `;
+
+      const manualNotice = `
+        <div class="import-bar" style="margin-top:8px;margin-bottom:0;background:rgba(245,158,11,0.08);border-color:rgba(245,158,11,0.35);">
+          <span>Las ejecuciones automáticas están <strong>pausadas</strong>. Solo se ejecutará cuando pulses <strong>Ejecutar</strong>.</span>
+        </div>
+      `;
+
+      const commonScheduleFields = sc.mode === 'manual' ? '' : `
+        <div class="grid-2" style="margin-top:12px;">
+          <div class="field">
+            <label>Zona horaria</label>
+            <select id="sc_timezone">${tzOptions}</select>
+          </div>
+          <div class="field">
+            <label>Días activos</label>
+            <div class="day-row">${dayButtons}</div>
+            <div class="chip-row" style="margin-top:6px;margin-bottom:0;">
+              <button type="button" class="chip day-preset" data-days="0,1,2,3,4,5,6">Todos</button>
+              <button type="button" class="chip day-preset" data-days="0,1,2,3,4">Lun–Vie</button>
+              <button type="button" class="chip day-preset" data-days="5,6">Fines de semana</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const manualSourcesSet = state.manualRunOptions.sources
+        ? new Set(state.manualRunOptions.sources)
+        : new Set(state.sources.map(s => s.id));
+      const srcChecksHtml = state.sources.map(s => `
+        <label class="check-label">
+          <input type="checkbox" class="mr-src" value="${escapeHtml(s.id)}" ${manualSourcesSet.has(s.id) ? 'checked' : ''} />
+          ${escapeHtml(s.display_name)}
+        </label>
+      `).join('');
+      const isRunning = Boolean(st.running);
+
+      document.getElementById('mainContent').innerHTML = `
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+            <h2 style="margin:0;">Programación automática</h2>
+            <span id="sc_next_badge" class="badge ${sc.mode === 'manual' ? 'warn' : 'info'}">Próxima: ${escapeHtml(nextRunLabel)}</span>
+          </div>
+          <p class="hint">
+            Elegí si JobMonitor corre cada X tiempo, en horarios fijos del día o solo de forma manual.
+            Al pulsar <strong>Guardar</strong>, se reprograma en vivo sin reiniciar.
+          </p>
+          <div class="mode-grid">
+            <button type="button" class="mode-card ${sc.mode === 'interval' ? 'active' : ''}" data-mode="interval">
+              <strong>Cada X tiempo</strong>
+              <span>Ejecuta en ciclo cada cierto intervalo (segundos, minutos u horas).</span>
+            </button>
+            <button type="button" class="mode-card ${sc.mode === 'daily' ? 'active' : ''}" data-mode="daily">
+              <strong>Horario específico</strong>
+              <span>Ejecuta a horas fijas del día y días de la semana elegidos.</span>
+            </button>
+            <button type="button" class="mode-card ${sc.mode === 'manual' ? 'active' : ''}" data-mode="manual">
+              <strong>Solo manual</strong>
+              <span>Pausa la programación automática; corre solo bajo demanda.</span>
+            </button>
+          </div>
+          ${sc.mode === 'interval' ? intervalSection : (sc.mode === 'daily' ? dailySection : manualNotice)}
+          ${commonScheduleFields}
+          <div class="checks" style="margin-top:14px;margin-bottom:0;">
+            <label class="check-label">
+              <input id="sc_run_startup" type="checkbox" ${sc.run_on_startup !== false ? 'checked' : ''} />
+              Ejecutar un ciclo al iniciar el servicio (cuando no esté en modo manual)
+            </label>
+          </div>
+          ${state.dirtyConfig ? '<p class="hint" style="margin-top:10px;margin-bottom:0;color:#fde68a;">Hay cambios sin guardar. Pulsá <strong>Guardar</strong> en el encabezado para aplicar la programación.</p>' : ''}
+        </div>
+
+        <div class="card">
+          <h2>Ejecutar ahora con opciones</h2>
+          <p class="hint">
+            Lanzá una corrida puntual sin modificar tu configuración guardada (ideal para probar filtros o refrescar una sola fuente).
+          </p>
+          <div class="field">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <label style="margin:0;">Fuentes a incluir</label>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="sm" id="btnMrAll">Todas</button>
+                <button type="button" class="sm" id="btnMrNone">Ninguna</button>
+              </div>
+            </div>
+            <div class="src-check-grid">${srcChecksHtml}</div>
+          </div>
+          <div class="checks">
+            <label class="check-label">
+              <input id="mr_dry_run" type="checkbox" ${state.manualRunOptions.dry_run ? 'checked' : ''} />
+              Modo prueba (dry-run: no guarda en DB ni envía Telegram)
+            </label>
+            <label class="check-label">
+              <input id="mr_skip_llm" type="checkbox" ${state.manualRunOptions.skip_llm ? 'checked' : ''} />
+              Omitir IA (Ollama) en esta corrida
+            </label>
+            <label class="check-label">
+              <input id="mr_skip_email" type="checkbox" ${state.manualRunOptions.skip_email ? 'checked' : ''} />
+              Omitir revisión de Gmail en esta corrida
+            </label>
+          </div>
+          <div class="actions">
+            <button id="btnRunCustom" type="button" class="primary" ${isRunning ? 'disabled' : ''}>
+              ${isRunning ? 'Ejecutando…' : 'Ejecutar con estas opciones'}
+            </button>
+            <button id="btnCancelCustom" type="button" class="danger ${isRunning ? '' : 'hidden'}">
+              Cancelar ciclo actual
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Opciones avanzadas de ejecución</h2>
+          <p class="hint">Ajustes globales de red, ritmo entre búsquedas, reintentos ante bloqueos y alertas. Se aplican en vivo al guardar.</p>
+          <div class="grid-2">
+            <div class="field">
+              <label>Pausa entre búsquedas (seg)</label>
+              <input id="ex_delay" type="number" min="0" max="60" step="0.5" value="${ex.inter_search_delay_seconds ?? 2.5}" />
+              <small>Espera entre cada URL para evitar bloqueos o rate-limits.</small>
+            </div>
+            <div class="field">
+              <label>Timeout HTTP por request (seg)</label>
+              <input id="ex_timeout" type="number" min="1" max="120" step="1" value="${ex.request_timeout_seconds ?? 20}" />
+              <small>Tiempo máximo de espera por página o API.</small>
+            </div>
+            <div class="field">
+              <label>Máx. chars de descripción (Telegram)</label>
+              <input id="ex_desc_chars" type="number" min="50" max="2000" step="10" value="${ex.description_max_chars ?? 280}" />
+            </div>
+            <div class="field">
+              <label>Cooldown alerta de bloqueo (seg)</label>
+              <input id="ex_block_cd" type="number" min="0" max="86400" step="60" value="${ex.block_alert_cooldown_seconds ?? 3600}" />
+              <small>Evita spam de alertas por fuente bloqueada.</small>
+            </div>
+            <div class="field">
+              <label>Backoff base ante bloqueos (seg)</label>
+              <input id="ex_backoff_base" type="number" min="10" max="3600" step="10" value="${ex.backoff_base_seconds ?? 60}" />
+            </div>
+            <div class="field">
+              <label>Backoff máximo (seg)</label>
+              <input id="ex_backoff_max" type="number" min="30" max="86400" step="60" value="${ex.backoff_max_seconds ?? 3600}" />
+            </div>
+          </div>
+          <div class="checks" style="margin-bottom:0;">
+            <label class="check-label">
+              <input id="ex_seed" type="checkbox" ${ex.seed_on_first_run !== false ? 'checked' : ''} />
+              Indexar baseline sin alertar en fuentes nuevas (seed_on_first_run)
+            </label>
+            <label class="check-label">
+              <input id="ex_notify_seed" type="checkbox" ${ex.notify_on_startup_seed !== false ? 'checked' : ''} />
+              Notificar en Telegram al completar seed inicial
+            </label>
+          </div>
+        </div>
+      `;
+
+      bindScheduleEvents();
+    }
+
+    function bindScheduleEvents() {
+      const sc = ensureScheduleConfig();
+      const ex = ensureExecutionConfig();
+
+      document.querySelectorAll('.mode-card').forEach(btn => {
+        btn.onclick = () => {
+          sc.mode = btn.dataset.mode;
+          markDirty();
+          renderNav();
+          renderScheduleConfig();
+        };
+      });
+
+      const syncInterval = () => {
+        const valEl = document.getElementById('sc_iv_val');
+        const unitEl = document.getElementById('sc_iv_unit');
+        if (!valEl || !unitEl) return;
+        const sec = Math.max(30, Math.round((Number(valEl.value) || 1) * Number(unitEl.value)));
+        ex.poll_interval_seconds = sec;
+        state.config.poll_interval_seconds = sec;
+        const hint = document.getElementById('sc_iv_hint');
+        if (hint) hint.textContent = `Equivale a ${sec} segundos (mínimo 30s).`;
+        markDirty();
+        renderNav();
+      };
+
+      const ivVal = document.getElementById('sc_iv_val');
+      const ivUnit = document.getElementById('sc_iv_unit');
+      if (ivVal) ivVal.addEventListener('input', syncInterval);
+      if (ivUnit) ivUnit.addEventListener('change', syncInterval);
+
+      document.querySelectorAll('.iv-preset').forEach(btn => {
+        btn.onclick = () => {
+          const sec = Number(btn.dataset.sec);
+          ex.poll_interval_seconds = sec;
+          state.config.poll_interval_seconds = sec;
+          markDirty();
+          renderNav();
+          renderScheduleConfig();
+        };
+      });
+
+      const winCheck = document.getElementById('sc_win_enabled');
+      if (winCheck) {
+        winCheck.onchange = () => {
+          sc.active_window_enabled = winCheck.checked;
+          document.getElementById('sc_win_fields')?.classList.toggle('hidden', !winCheck.checked);
+          markDirty();
+          renderNav();
+        };
+      }
+      const winStart = document.getElementById('sc_win_start');
+      const winEnd = document.getElementById('sc_win_end');
+      if (winStart) winStart.onchange = () => { sc.active_window_start = winStart.value || '08:00'; markDirty(); renderNav(); };
+      if (winEnd) winEnd.onchange = () => { sc.active_window_end = winEnd.value || '22:00'; markDirty(); renderNav(); };
+
+      const btnAddTime = document.getElementById('btnAddTime');
+      if (btnAddTime) {
+        btnAddTime.onclick = () => {
+          const val = (document.getElementById('sc_new_time')?.value || '').trim();
+          if (!/^\\d{2}:\\d{2}$/.test(val)) { showToast('Ingresá un horario válido (HH:MM)', true); return; }
+          const set = new Set(sc.times || []);
+          set.add(val);
+          sc.times = Array.from(set).sort();
+          markDirty();
+          renderNav();
+          renderScheduleConfig();
+        };
+      }
+      document.querySelectorAll('.rm-time').forEach(btn => {
+        btn.onclick = () => {
+          const t = btn.dataset.time;
+          sc.times = (sc.times || []).filter(x => x !== t);
+          markDirty();
+          renderNav();
+          renderScheduleConfig();
+        };
+      });
+      document.querySelectorAll('.time-preset').forEach(btn => {
+        btn.onclick = () => {
+          sc.times = (btn.dataset.times || '').split(',').filter(Boolean).sort();
+          markDirty();
+          renderNav();
+          renderScheduleConfig();
+        };
+      });
+
+      const tzEl = document.getElementById('sc_timezone');
+      if (tzEl) tzEl.onchange = () => { sc.timezone = tzEl.value; markDirty(); };
+
+      document.querySelectorAll('.day-chip').forEach(btn => {
+        btn.onclick = () => {
+          const d = Number(btn.dataset.day);
+          const set = new Set(sc.days || []);
+          if (set.has(d)) set.delete(d);
+          else set.add(d);
+          sc.days = Array.from(set).sort((a, b) => a - b);
+          markDirty();
+          renderScheduleConfig();
+        };
+      });
+      document.querySelectorAll('.day-preset').forEach(btn => {
+        btn.onclick = () => {
+          sc.days = (btn.dataset.days || '').split(',').map(Number);
+          markDirty();
+          renderScheduleConfig();
+        };
+      });
+
+      const runStartup = document.getElementById('sc_run_startup');
+      if (runStartup) runStartup.onchange = () => { sc.run_on_startup = runStartup.checked; markDirty(); };
+
+      const syncExec = () => {
+        const jEl = document.getElementById('ex_jitter');
+        if (jEl) ex.poll_jitter_seconds = Math.max(0, Number(jEl.value) || 0);
+        ex.inter_search_delay_seconds = Math.max(0, Number(document.getElementById('ex_delay').value) || 0);
+        ex.request_timeout_seconds = Math.max(1, Number(document.getElementById('ex_timeout').value) || 20);
+        ex.description_max_chars = Math.max(50, Number(document.getElementById('ex_desc_chars').value) || 280);
+        ex.block_alert_cooldown_seconds = Math.max(0, Number(document.getElementById('ex_block_cd').value) || 0);
+        ex.backoff_base_seconds = Math.max(10, Number(document.getElementById('ex_backoff_base').value) || 60);
+        ex.backoff_max_seconds = Math.max(ex.backoff_base_seconds, Number(document.getElementById('ex_backoff_max').value) || 3600);
+        ex.seed_on_first_run = document.getElementById('ex_seed').checked;
+        ex.notify_on_startup_seed = document.getElementById('ex_notify_seed').checked;
+        markDirty();
+      };
+      ['ex_jitter', 'ex_delay', 'ex_timeout', 'ex_desc_chars', 'ex_block_cd',
+       'ex_backoff_base', 'ex_backoff_max', 'ex_seed', 'ex_notify_seed'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', syncExec);
+        if (el.tagName === 'INPUT' && el.type !== 'checkbox') el.addEventListener('input', syncExec);
+      });
+
+      const readManualSources = () => {
+        const checked = Array.from(document.querySelectorAll('.mr-src:checked')).map(el => el.value);
+        state.manualRunOptions.sources = checked.length === state.sources.length ? null : checked;
+        return checked;
+      };
+      document.querySelectorAll('.mr-src').forEach(el => {
+        el.onchange = readManualSources;
+      });
+      document.getElementById('btnMrAll').onclick = () => {
+        document.querySelectorAll('.mr-src').forEach(el => { el.checked = true; });
+        state.manualRunOptions.sources = null;
+      };
+      document.getElementById('btnMrNone').onclick = () => {
+        document.querySelectorAll('.mr-src').forEach(el => { el.checked = false; });
+        state.manualRunOptions.sources = [];
+      };
+      document.getElementById('mr_dry_run').onchange = e => { state.manualRunOptions.dry_run = e.target.checked; };
+      document.getElementById('mr_skip_llm').onchange = e => { state.manualRunOptions.skip_llm = e.target.checked; };
+      document.getElementById('mr_skip_email').onchange = e => { state.manualRunOptions.skip_email = e.target.checked; };
+
+      document.getElementById('btnRunCustom').onclick = async () => {
+        const selected = readManualSources();
+        if (selected.length === 0) {
+          showToast('Seleccioná al menos una fuente para ejecutar.', true);
+          return;
+        }
+        const payload = {
+          sources: selected.length === state.sources.length ? [] : selected,
+          dry_run: Boolean(state.manualRunOptions.dry_run),
+          skip_llm: Boolean(state.manualRunOptions.skip_llm),
+          skip_email: Boolean(state.manualRunOptions.skip_email),
+        };
+        await triggerRun(payload);
+      };
+
+      const cancelCustom = document.getElementById('btnCancelCustom');
+      if (cancelCustom) cancelCustom.onclick = cancelCurrentRun;
+    }
+
     function renderMain() {
       if (state.activeTab === '__activity__') {
         loadJobs().then(renderActivity);
@@ -986,6 +1615,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
       }
       if (state.activeTab === '__ollama__') {
         renderOllamaConfig();
+        return;
+      }
+      if (state.activeTab === '__schedule__') {
+        renderScheduleConfig();
         return;
       }
       const src = state.sources.find(s => s.id === state.activeTab);
@@ -1103,6 +1736,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
               <input id="f_exclude_loc" type="text" value="${escapeHtml(formatList(fc.exclude_locations))}" placeholder="us only, europe only" />
             </div>
             <div class="field">
+              <label>Presencial permitido en</label>
+              <input id="f_onsite_allowed_loc" type="text" value="${escapeHtml(formatList(fc.onsite_allowed_locations))}" placeholder="cordoba" />
+            </div>
+            <div class="field">
               <label>Máx. años de experiencia</label>
               <input id="f_max_years" type="number" min="1" max="30" value="${fc.max_years_experience ?? ''}" placeholder="sin límite" />
             </div>
@@ -1111,6 +1748,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
             <label class="check-label">
               <input id="f_require_remote" type="checkbox" ${fc.require_remote ? 'checked' : ''} />
               Solo remoto
+            </label>
+            <label class="check-label">
+              <input id="f_allow_hybrid" type="checkbox" ${fc.allow_hybrid ? 'checked' : ''} />
+              Permitir híbrido
             </label>
             <label class="check-label">
               <input id="f_check_remote_limits" type="checkbox" ${fc.check_remote_limits !== false ? 'checked' : ''} />
@@ -1157,9 +1798,11 @@ WEB_UI_HTML = """<!DOCTYPE html>
         fc.exclude_title_keywords = parseList(document.getElementById('f_exclude_title').value);
         fc.allowed_locations = parseList(document.getElementById('f_allowed_loc').value);
         fc.exclude_locations = parseList(document.getElementById('f_exclude_loc').value);
+        fc.onsite_allowed_locations = parseList(document.getElementById('f_onsite_allowed_loc').value);
         const my = document.getElementById('f_max_years').value;
         fc.max_years_experience = my === '' ? null : Number(my);
         fc.require_remote = document.getElementById('f_require_remote').checked;
+        fc.allow_hybrid = document.getElementById('f_allow_hybrid').checked;
         fc.check_remote_limits = document.getElementById('f_check_remote_limits').checked;
         fc.exclude_on_call = document.getElementById('f_exclude_on_call').checked;
         fc.require_include_match = document.getElementById('f_require_include').checked;
@@ -1176,7 +1819,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
       };
 
       ['f_core', 'f_include', 'f_exclude', 'f_exclude_title', 'f_allowed_loc', 'f_exclude_loc',
-       'f_max_years', 'f_require_remote', 'f_check_remote_limits', 'f_exclude_on_call', 'f_require_include',
+       'f_onsite_allowed_loc', 'f_max_years', 'f_require_remote', 'f_allow_hybrid', 'f_check_remote_limits', 'f_exclude_on_call', 'f_require_include',
        'f_max_bids', 'f_min_budget', 'f_min_rating', 'f_verified_pay'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('change', syncFilters);
@@ -1674,8 +2317,6 @@ WEB_UI_HTML = """<!DOCTYPE html>
       if (state.activeTab === '__activity__') await loadJobs();
     };
 
-    document.getElementById('pollInterval').addEventListener('input', markDirty);
-
     document.getElementById('navApps').onclick = () => {
       state.activeTab = '__apps__';
       updateHeaderControls();
@@ -1697,8 +2338,23 @@ WEB_UI_HTML = """<!DOCTYPE html>
       renderMain();
     };
 
+    document.getElementById('navSchedule').onclick = () => {
+      state.activeTab = '__schedule__';
+      updateHeaderControls();
+      renderNav();
+      renderMain();
+    };
+
+    document.getElementById('schedBadgeBtn').onclick = () => {
+      state.activeTab = '__schedule__';
+      updateHeaderControls();
+      renderNav();
+      renderMain();
+    };
+
     document.getElementById('btnSave').onclick = async () => {
-      state.config.poll_interval_seconds = Number(document.getElementById('pollInterval').value) || 300;
+      const ex = ensureExecutionConfig();
+      state.config.poll_interval_seconds = Number(ex.poll_interval_seconds) || 300;
       const res = await fetch('/api/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -1711,6 +2367,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
       }
       showToast('Configuración guardada.');
       await loadConfig();
+      setTimeout(pollRunStatus, 300);
     };
 
     document.getElementById('btnReset').onclick = async () => {
@@ -1735,6 +2392,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
     let wasRunning = false;
 
     function renderRunStatus(st) {
+      state.lastStatus = st || null;
       const bar = document.getElementById('runStatusBar');
       const dot = document.getElementById('statusDot');
       const phaseEl = document.getElementById('statusPhase');
@@ -1743,16 +2401,43 @@ WEB_UI_HTML = """<!DOCTYPE html>
       const track = document.getElementById('progressTrack');
       const fill = document.getElementById('progressFill');
       const btn = document.getElementById('btnRunNow');
+      const cancelBtn = document.getElementById('btnCancelRun');
+      const customRunBtn = document.getElementById('btnRunCustom');
+      const customCancelBtn = document.getElementById('btnCancelCustom');
+      const nextBadge = document.getElementById('sc_next_badge');
 
       const running = Boolean(st && st.running);
+      const cancelling = Boolean(st && st.cancelling);
       btn.disabled = running;
-      btn.textContent = running ? 'Ejecutando…' : 'Ejecutar';
+      btn.textContent = running ? (cancelling ? 'Cancelando…' : 'Ejecutando…') : 'Ejecutar';
       btn.title = running ? 'Hay un análisis en ejecución' : 'Ejecuta un ciclo ahora';
+      if (cancelBtn) {
+        cancelBtn.classList.toggle('hidden', !running);
+        cancelBtn.disabled = cancelling;
+        cancelBtn.textContent = cancelling ? 'Cancelando…' : 'Cancelar';
+      }
+      if (customRunBtn) {
+        customRunBtn.disabled = running;
+        customRunBtn.textContent = running ? 'Ejecutando…' : 'Ejecutar con estas opciones';
+      }
+      if (customCancelBtn) {
+        customCancelBtn.classList.toggle('hidden', !running);
+        customCancelBtn.disabled = cancelling;
+        customCancelBtn.textContent = cancelling ? 'Cancelando…' : 'Cancelar ciclo actual';
+      }
+      if (nextBadge) {
+        const mode = state.config?.schedule?.mode || st?.schedule_mode || 'interval';
+        const txt = running
+          ? 'Ejecutándose ahora…'
+          : (st?.next_run_at ? formatNextRunText(st.next_run_at) : (mode === 'manual' ? 'Pausado (solo manual)' : 'Pendiente'));
+        nextBadge.textContent = `Próxima: ${txt}`;
+      }
 
       if (running) {
         bar.classList.remove('hidden');
         dot.classList.add('running');
-        phaseEl.textContent = PHASE_LABELS[st.phase] || 'Ejecutando';
+        const modeTag = st.dry_run ? ' [Prueba]' : '';
+        phaseEl.textContent = (cancelling ? 'Cancelando · ' : '') + (PHASE_LABELS[st.phase] || 'Ejecutando') + modeTag;
         const parts = [];
         if (st.current_search) parts.push(st.current_search);
         if (st.current_job) parts.push(st.current_job);
@@ -1787,15 +2472,24 @@ WEB_UI_HTML = """<!DOCTYPE html>
         }
         track.classList.remove('hidden');
         fill.style.width = `${Math.max(4, pct)}%`;
-      } else if (st && st.last_summary) {
+      } else if (st && (st.last_summary || st.next_run_at || st.schedule_mode === 'manual')) {
         bar.classList.remove('hidden');
         dot.classList.remove('running');
-        phaseEl.textContent = 'Último ciclo';
-        detailEl.textContent = st.last_summary;
-        detailEl.title = st.last_summary;
-        metricsEl.textContent = st.finished_at
-          ? st.finished_at.slice(11, 19) + ' UTC'
-          : '';
+        phaseEl.textContent = st.last_summary ? 'Último ciclo' : 'En espera';
+        const dParts = [];
+        if (st.last_summary) dParts.push(st.last_summary);
+        detailEl.textContent = dParts.join(' · ');
+        detailEl.title = detailEl.textContent;
+        const mParts = [];
+        if (st.next_run_at) {
+          mParts.push(`Próxima: ${formatNextRunText(st.next_run_at)}`);
+        } else if (st.schedule_mode === 'manual') {
+          mParts.push('Solo manual');
+        }
+        if (st.finished_at && !st.next_run_at) {
+          mParts.push(st.finished_at.slice(11, 19) + ' UTC');
+        }
+        metricsEl.textContent = mParts.join(' · ');
         track.classList.add('hidden');
       } else {
         bar.classList.add('hidden');
@@ -1838,13 +2532,17 @@ WEB_UI_HTML = """<!DOCTYPE html>
       if (!document.hidden) pollRunStatus();
     });
 
-    document.getElementById('btnRunNow').onclick = async () => {
+    async function triggerRun(options = null) {
       const btn = document.getElementById('btnRunNow');
       if (btn.disabled) return;
       btn.disabled = true;
       btn.textContent = 'Ejecutando…';
       try {
-        const res = await fetch('/api/run-now', { method: 'POST' });
+        const res = await fetch('/api/run-now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(options || {}),
+        });
         const data = await res.json().catch(() => ({}));
         if (res.status === 409) {
           showToast(data.error || 'Ya hay una ejecución en curso.', true);
@@ -1858,14 +2556,34 @@ WEB_UI_HTML = """<!DOCTYPE html>
           showToast(data.error || 'No se pudo ejecutar', true);
           return;
         }
-        showToast('Búsqueda iniciada...');
+        showToast(options?.dry_run ? 'Corrida de prueba iniciada...' : 'Búsqueda iniciada...');
         setTimeout(pollRunStatus, 400);
       } catch (_err) {
         btn.disabled = false;
         btn.textContent = 'Ejecutar';
         showToast('Error de red al iniciar.', true);
       }
-    };
+    }
+
+    async function cancelCurrentRun() {
+      const cancelBtn = document.getElementById('btnCancelRun');
+      if (cancelBtn) cancelBtn.disabled = true;
+      try {
+        const res = await fetch('/api/run-cancel', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.error || 'No se pudo cancelar', true);
+          return;
+        }
+        showToast('Cancelando ciclo actual...');
+        setTimeout(pollRunStatus, 300);
+      } catch (_err) {
+        showToast('Error de red al cancelar.', true);
+      }
+    }
+
+    document.getElementById('btnRunNow').onclick = () => triggerRun(null);
+    document.getElementById('btnCancelRun').onclick = cancelCurrentRun;
 
     loadConfig()
       .catch(err => showToast(err.message, true))

@@ -148,11 +148,27 @@ searches:
     filters: *remote_board_filters
 
   # --- LinkedIn (endpoint público guest, sin login) ---
-  - name: "LinkedIn: .NET Remoto (Argentina)"
+  - name: "LinkedIn: .NET Remoto / Híbrido (Argentina)"
     source: linkedin
-    url: "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=.net&location=Argentina&f_WT=2&f_TPR=r86400&start=0"
+    url: "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=.net&location=Argentina&f_WT=2%2C3&f_TPR=r604800&start=0"
     enabled: true
-    filters: *remote_board_filters
+    filters:
+      <<: *remote_board_filters
+      require_remote: true
+      allow_hybrid: true
+      onsite_allowed_locations:
+        - "cordoba"
+
+  - name: "LinkedIn: .NET Presencial (Córdoba)"
+    source: linkedin
+    url: "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=.net&location=C%C3%B3rdoba%2C+Argentina&f_WT=1&f_TPR=r604800&start=0"
+    enabled: true
+    filters:
+      <<: *remote_board_filters
+      require_remote: true
+      allow_hybrid: true
+      onsite_allowed_locations:
+        - "cordoba"
 
   - name: "LinkedIn: C# Remoto (LATAM)"
     source: linkedin
@@ -229,5 +245,5 @@ ollama:
     NO usado en producción: Datadog.
     Educación: Ing. en Sistemas (UTN, en curso, 60% aprobado — sin título universitario completo).
     Idiomas: Español (nativo), Inglés (B2 oral / C1 escrito).
-    Modalidad buscada: 100% remoto desde Argentina (Argentina, LATAM o Worldwide). Referencia local: ~ARS 6M brutos/mes.
-    Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial o híbrido obligatorio, guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), título universitario completo estrictamente excluyente, o beneficios/requisitos fiscales locales en otro país.
+    Modalidad buscada: remoto (Argentina, LATAM o Worldwide), híbrido en Argentina o presencial únicamente en Córdoba, Argentina. Referencia local: ~ARS 6M brutos/mes.
+    Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial obligatorio fuera de Córdoba (ej. Buenos Aires u otras provincias/países), guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), título universitario completo estrictamente excluyente, o beneficios/requisitos fiscales locales en otro país.

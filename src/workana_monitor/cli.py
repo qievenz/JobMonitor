@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import random
 import signal
 import sys
 import threading
@@ -12,7 +11,8 @@ from .config import MonitorConfig, apply_web_config, load_config
 from .email_tracker import EmailTracker
 from .fetcher import WorkanaFetcher
 from .llm_filter import OllamaJobFilter
-from .monitor import WorkanaMonitor
+from .monitor import RunOptions, WorkanaMonitor
+from .scheduler import compute_next_run
 from .sources import display_source_name
 from .storage import JobStorage
 from .telegram import TelegramNotifier
@@ -48,11 +48,16 @@ def _configure_logging(level_name: str) -> None:
 
 
 def _compute_sleep_seconds(config: MonitorConfig, backoff_seconds: int) -> float:
-    jitter = random.uniform(-config.poll_jitter_seconds, config.poll_jitter_seconds)
-    base_sleep = max(10.0, config.poll_interval_seconds + jitter)
-    if backoff_seconds > 0:
-        return max(base_sleep, float(backoff_seconds))
-    return base_sleep
+    next_dt = compute_next_run(
+        config.schedule,
+        poll_interval_seconds=config.poll_interval_seconds,
+        poll_jitter_seconds=config.poll_jitter_seconds,
+        backoff_seconds=backoff_seconds,
+    )
+    if next_dt is None:
+        return 0.0
+    now_utc = datetime.now(timezone.utc)
+    return max(1.0, (next_dt.astimezone(timezone.utc) - now_utc).total_seconds())
 
 
 def _run_test_telegram(config: MonitorConfig) -> int:
@@ -172,7 +177,8 @@ def main(argv: list[str] | None = None) -> int:
 
         active_sources = sorted({s.source for s in active_config.searches})
         logger.info(
-            "Starting Job Monitor (sources=%s, searches=%d, poll=%ds ±%ds, db=%s, dry_run=%s)",
+            "Starting Job Monitor (mode=%s, sources=%s, searches=%d, poll=%ds ±%ds, db=%s, dry_run=%s)",
+            active_config.schedule.mode,
             ",".join(active_sources),
             len(active_config.searches),
             active_config.poll_interval_seconds,
@@ -214,16 +220,62 @@ def main(argv: list[str] | None = None) -> int:
                 active_config.ollama.fail_open,
             )
 
+        cancel_sleep_monitor: list[WorkanaMonitor] = []
+
+        def _interruptible_sleep(sec: float) -> None:
+            remaining = max(0.0, float(sec))
+            mon = cancel_sleep_monitor[0] if cancel_sleep_monitor else None
+            while remaining > 0 and not stop_event.is_set():
+                if mon is not None and mon.is_cancelled():
+                    return
+                step = min(remaining, 0.25)
+                stop_event.wait(timeout=step)
+                remaining -= step
+
         monitor = WorkanaMonitor(
             config=active_config,
             storage=storage,
             fetcher=fetcher,
             notifier=notifier,
             dry_run=args.dry_run,
-            sleep_fn=lambda sec: stop_event.wait(timeout=sec),
+            sleep_fn=_interruptible_sleep,
             email_tracker=email_tracker,
             llm_filter=llm_filter,
         )
+        cancel_sleep_monitor.append(monitor)
+
+        sched_lock = threading.Lock()
+        wake_state: dict[str, object] = {
+            "reason": "",
+            "options": None,
+            "next_run_at": "",
+            "next_run_local": "",
+        }
+
+        def _trigger_cycle(options: RunOptions | None = None) -> None:
+            with sched_lock:
+                wake_state["reason"] = "run"
+                wake_state["options"] = options
+            wake_event.set()
+
+        def _on_config_updated(new_cfg: MonitorConfig) -> None:
+            monitor.update_config(new_cfg)
+            with sched_lock:
+                if wake_state["reason"] != "run":
+                    wake_state["reason"] = "reschedule"
+            wake_event.set()
+
+        def _get_status_with_schedule() -> dict[str, object]:
+            st = monitor.get_status()
+            cfg = monitor.get_config()
+            with sched_lock:
+                next_run_at = str(wake_state["next_run_at"] or "")
+                next_run_local = str(wake_state["next_run_local"] or "")
+            st["next_run_at"] = next_run_at
+            st["next_run_local"] = next_run_local
+            st["schedule_mode"] = cfg.schedule.mode
+            st["schedule_timezone"] = cfg.schedule.timezone
+            return st
 
         web_server: ConfigWebServer | None = None
         should_start_web = (
@@ -240,9 +292,11 @@ def main(argv: list[str] | None = None) -> int:
                 base_config=base_config,
                 storage=storage,
                 get_current_config=monitor.get_config,
-                on_config_updated=monitor.update_config,
-                on_trigger_cycle=wake_event.set,
-                get_status=monitor.get_status,
+                on_config_updated=_on_config_updated,
+                on_trigger_cycle=lambda: _trigger_cycle(None),
+                on_trigger_cycle_with_options=_trigger_cycle,
+                on_cancel_cycle=monitor.request_cancel,
+                get_status=_get_status_with_schedule,
             )
             web_server.start()
 
@@ -252,31 +306,118 @@ def main(argv: list[str] | None = None) -> int:
                     stop_event.wait(timeout=1.0)
                 return 0
 
-            while not stop_event.is_set():
-                wake_event.clear()
-                stats = monitor.run_cycle()
-                logger.info(
-                    "Cycle finished: searches_ok=%d blocked=%d failed=%d fetched=%d "
-                    "seeded=%d filtered=%d notified=%d notify_failed=%d",
-                    stats.searches_ok,
-                    stats.searches_blocked,
-                    stats.searches_failed,
-                    stats.jobs_fetched,
-                    stats.jobs_seeded,
-                    stats.jobs_filtered,
-                    stats.jobs_notified,
-                    stats.jobs_notify_failed,
-                )
+            run_immediately = args.once or (
+                active_config.schedule.mode != "manual"
+                and active_config.schedule.run_on_startup
+            )
+            last_backoff = 0
+            pending_options: RunOptions | None = None
+            scheduled_next_dt = None
 
-                if args.once:
-                    return 0 if stats.searches_ok > 0 or stats.searches_blocked == 0 else 1
+            while not stop_event.is_set():
+                if run_immediately:
+                    run_immediately = False
+                    with sched_lock:
+                        wake_state["next_run_at"] = ""
+                        wake_state["next_run_local"] = ""
+                    stats = monitor.run_cycle(options=pending_options)
+                    pending_options = None
+                    last_backoff = stats.recommended_backoff_seconds
+                    logger.info(
+                        "Cycle finished: searches_ok=%d blocked=%d failed=%d fetched=%d "
+                        "seeded=%d filtered=%d notified=%d notify_failed=%d cancelled=%s",
+                        stats.searches_ok,
+                        stats.searches_blocked,
+                        stats.searches_failed,
+                        stats.jobs_fetched,
+                        stats.jobs_seeded,
+                        stats.jobs_filtered,
+                        stats.jobs_notified,
+                        stats.jobs_notify_failed,
+                        stats.cancelled,
+                    )
+                    if args.once:
+                        return 0 if stats.searches_ok > 0 or stats.searches_blocked == 0 else 1
+                    scheduled_next_dt = None
 
                 current_cfg = monitor.get_config()
-                sleep_seconds = _compute_sleep_seconds(
-                    current_cfg, stats.recommended_backoff_seconds
-                )
-                logger.info("Sleeping %.1fs until next cycle...", sleep_seconds)
-                wake_event.wait(timeout=sleep_seconds)
+                if scheduled_next_dt is None:
+                    scheduled_next_dt = compute_next_run(
+                        current_cfg.schedule,
+                        poll_interval_seconds=current_cfg.poll_interval_seconds,
+                        poll_jitter_seconds=current_cfg.poll_jitter_seconds,
+                        backoff_seconds=last_backoff,
+                    )
+                    with sched_lock:
+                        if scheduled_next_dt is not None:
+                            wake_state["next_run_at"] = scheduled_next_dt.astimezone(timezone.utc).isoformat()
+                            wake_state["next_run_local"] = scheduled_next_dt.isoformat()
+                        else:
+                            wake_state["next_run_at"] = ""
+                            wake_state["next_run_local"] = ""
+                    if scheduled_next_dt is not None:
+                        wait_preview = max(
+                            0.0,
+                            (scheduled_next_dt.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds(),
+                        )
+                        logger.info(
+                            "Next cycle scheduled for %s (mode=%s, in %.1fs).",
+                            scheduled_next_dt.isoformat(),
+                            current_cfg.schedule.mode,
+                            wait_preview,
+                        )
+                    else:
+                        logger.info("Automatic scheduling paused (mode=%s); waiting for manual run.", current_cfg.schedule.mode)
+
+                wake_event.clear()
+                with sched_lock:
+                    pre_reason = str(wake_state["reason"] or "")
+                if pre_reason:
+                    with sched_lock:
+                        wake_state["reason"] = ""
+                        opts = wake_state["options"]
+                        wake_state["options"] = None
+                    if pre_reason == "run":
+                        pending_options = opts if isinstance(opts, RunOptions) else None
+                        run_immediately = True
+                    elif pre_reason == "reschedule":
+                        scheduled_next_dt = None
+                    continue
+
+                if scheduled_next_dt is None:
+                    wake_event.wait(timeout=60.0)
+                else:
+                    remaining = (
+                        scheduled_next_dt.astimezone(timezone.utc) - datetime.now(timezone.utc)
+                    ).total_seconds()
+                    if remaining <= 0:
+                        run_immediately = True
+                        pending_options = None
+                        continue
+                    wake_event.wait(timeout=min(remaining, 60.0))
+
+                if stop_event.is_set():
+                    break
+
+                with sched_lock:
+                    reason = str(wake_state["reason"] or "")
+                    opts = wake_state["options"]
+                    wake_state["reason"] = ""
+                    wake_state["options"] = None
+
+                if reason == "run":
+                    pending_options = opts if isinstance(opts, RunOptions) else None
+                    run_immediately = True
+                elif reason == "reschedule":
+                    scheduled_next_dt = None
+                    logger.info("Schedule/config updated; recalculated next run.")
+                elif scheduled_next_dt is not None:
+                    remaining = (
+                        scheduled_next_dt.astimezone(timezone.utc) - datetime.now(timezone.utc)
+                    ).total_seconds()
+                    if remaining <= 0.5:
+                        run_immediately = True
+                        pending_options = None
         finally:
             if web_server is not None:
                 web_server.stop()

@@ -32,6 +32,14 @@ from .telegram import (
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class RunOptions:
+    sources: tuple[str, ...] | None = None
+    dry_run: bool = False
+    skip_llm: bool = False
+    skip_email: bool = False
+
+
 @dataclass(slots=True)
 class CycleStats:
     searches_ok: int = 0
@@ -44,6 +52,7 @@ class CycleStats:
     jobs_notify_failed: int = 0
     emails_updated: int = 0
     recommended_backoff_seconds: int = 0
+    cancelled: bool = False
 
 
 class WorkanaMonitor:
@@ -70,10 +79,12 @@ class WorkanaMonitor:
         self._llm_filter = llm_filter
         self._consecutive_blocks = 0
         self._cycle_lock = threading.Lock()
+        self._cancel_event = threading.Event()
         self._status_lock = threading.RLock()
         self._started_monotonic: float | None = None
         self._status: dict[str, Any] = {
             "running": False,
+            "cancelling": False,
             "phase": "idle",
             "current_search": "",
             "current_source": "",
@@ -90,7 +101,21 @@ class WorkanaMonitor:
             "finished_at": "",
             "last_summary": "",
             "elapsed_seconds": 0,
+            "dry_run": False,
+            "active_options": {},
         }
+
+    def request_cancel(self) -> bool:
+        with self._status_lock:
+            if not self._status["running"]:
+                return False
+            self._status["cancelling"] = True
+        self._cancel_event.set()
+        logger.info("Cancellation requested for current monitor cycle.")
+        return True
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
 
     def is_running(self) -> bool:
         with self._status_lock:
@@ -116,7 +141,10 @@ class WorkanaMonitor:
     def update_config(self, config: MonitorConfig) -> None:
         with self._config_lock:
             old_ollama = self._config.ollama
+            old_timeout = self._config.request_timeout_seconds
             self._config = config
+            if config.request_timeout_seconds != old_timeout and hasattr(self._fetcher, "set_timeout"):
+                self._fetcher.set_timeout(config.request_timeout_seconds)
             if self._llm_filter is not None and config.ollama != old_ollama:
                 self._llm_filter = (
                     OllamaJobFilter(config.ollama) if config.ollama.enabled else None
@@ -128,22 +156,30 @@ class WorkanaMonitor:
     def consecutive_blocks(self) -> int:
         return self._consecutive_blocks
 
-    def run_cycle(self) -> CycleStats:
+    def run_cycle(self, options: RunOptions | None = None) -> CycleStats:
         if not self._cycle_lock.acquire(blocking=False):
             logger.info("Skipping overlapping run_cycle call because another cycle is already running.")
             return CycleStats()
 
+        opts = options or RunOptions()
         config = self.get_config()
+        effective_dry_run = self._dry_run or opts.dry_run
+        selected_sources = set(opts.sources) if opts.sources else None
+        selected_searches = tuple(
+            s for s in config.searches if selected_sources is None or s.source in selected_sources
+        )
         stats = CycleStats()
+        self._cancel_event.clear()
         self._started_monotonic = time.monotonic()
         self._update_status(
             running=True,
+            cancelling=False,
             phase="starting",
             current_search="",
             current_source="",
             current_job="",
             searches_done=0,
-            searches_total=len(config.searches),
+            searches_total=len(selected_searches),
             jobs_fetched=0,
             jobs_processed=0,
             jobs_total_in_search=0,
@@ -152,9 +188,23 @@ class WorkanaMonitor:
             jobs_seeded=0,
             started_at=datetime.now(timezone.utc).isoformat(),
             elapsed_seconds=0,
+            dry_run=effective_dry_run,
+            active_options={
+                "sources": list(opts.sources) if opts.sources else [],
+                "dry_run": opts.dry_run,
+                "skip_llm": opts.skip_llm,
+                "skip_email": opts.skip_email,
+            },
         )
         try:
-            return self._run_cycle_locked(config, stats)
+            return self._run_cycle_locked(
+                config,
+                stats,
+                searches=selected_searches,
+                dry_run=effective_dry_run,
+                skip_llm=opts.skip_llm,
+                skip_email=opts.skip_email,
+            )
         finally:
             elapsed = (
                 max(0, int(time.monotonic() - self._started_monotonic))
@@ -162,8 +212,11 @@ class WorkanaMonitor:
                 else 0
             )
             self._started_monotonic = None
+            prefix = "Cancelado · " if stats.cancelled else ""
+            if effective_dry_run and not self._dry_run:
+                prefix += "[Prueba] "
             summary = (
-                f"{stats.searches_ok}/{len(config.searches)} búsquedas · "
+                f"{prefix}{stats.searches_ok}/{len(selected_searches)} búsquedas · "
                 f"{stats.jobs_fetched} vistas · {stats.jobs_filtered} filtradas · "
                 f"{stats.jobs_notified} notificadas"
                 + (f" · {stats.jobs_seeded} seed" if stats.jobs_seeded else "")
@@ -171,12 +224,13 @@ class WorkanaMonitor:
             )
             self._update_status(
                 running=False,
+                cancelling=False,
                 phase="idle",
                 current_search="",
                 current_source="",
                 current_job="",
-                searches_done=len(config.searches)
-                if stats.searches_ok + stats.searches_blocked + stats.searches_failed >= len(config.searches)
+                searches_done=len(selected_searches)
+                if not stats.cancelled and stats.searches_ok + stats.searches_blocked + stats.searches_failed >= len(selected_searches)
                 else self._status.get("searches_done", 0),
                 jobs_fetched=stats.jobs_fetched,
                 jobs_filtered=stats.jobs_filtered,
@@ -185,13 +239,27 @@ class WorkanaMonitor:
                 finished_at=datetime.now(timezone.utc).isoformat(),
                 elapsed_seconds=elapsed,
                 last_summary=summary,
+                dry_run=False,
+                active_options={},
             )
             self._cycle_lock.release()
 
-    def _run_cycle_locked(self, config: MonitorConfig, stats: CycleStats) -> CycleStats:
+    def _run_cycle_locked(
+        self,
+        config: MonitorConfig,
+        stats: CycleStats,
+        *,
+        searches: tuple[Any, ...] | None = None,
+        dry_run: bool | None = None,
+        skip_llm: bool = False,
+        skip_email: bool = False,
+    ) -> CycleStats:
+        active_searches = config.searches if searches is None else searches
+        is_dry_run = self._dry_run if dry_run is None else dry_run
+
         seed_sources: set[str] = set()
-        if not self._dry_run and config.seed_on_first_run:
-            for search in config.searches:
+        if not is_dry_run and config.seed_on_first_run:
+            for search in active_searches:
                 if not self._storage.is_source_initialized(search.source):
                     seed_sources.add(search.source)
         if seed_sources:
@@ -208,9 +276,17 @@ class WorkanaMonitor:
         seeded_searches_ok = 0
         linkedin_detail_blocked = False
 
-        for idx, search in enumerate(config.searches):
+        for idx, search in enumerate(active_searches):
+            if self._cancel_event.is_set():
+                stats.cancelled = True
+                logger.info("Cycle cancelled before search %r.", search.name)
+                break
             if idx > 0 and config.inter_search_delay_seconds > 0:
                 self._sleep(config.inter_search_delay_seconds)
+                if self._cancel_event.is_set():
+                    stats.cancelled = True
+                    logger.info("Cycle cancelled during inter-search delay.")
+                    break
 
             self._update_status(
                 phase="fetching",
@@ -281,6 +357,10 @@ class WorkanaMonitor:
 
             effective_filters = config.effective_filters(search)
             for job_idx, job in enumerate(jobs, start=1):
+                if self._cancel_event.is_set():
+                    stats.cancelled = True
+                    logger.info("Cycle cancelled while processing jobs in %r.", search.name)
+                    break
                 self._update_status(
                     jobs_processed=job_idx,
                     current_job=job.title,
@@ -294,7 +374,7 @@ class WorkanaMonitor:
 
                 existing = self._storage.get_job(job.slug)
                 if existing is not None:
-                    if not self._dry_run:
+                    if not is_dry_run:
                         self._storage.upsert_seen_job(job)
                     if existing["filter_status"] != "pending" or existing["notified"] == 1:
                         continue
@@ -306,7 +386,7 @@ class WorkanaMonitor:
 
                 result = evaluate_job(job, effective_filters)
                 if not result.accepted:
-                    if not self._dry_run:
+                    if not is_dry_run:
                         self._storage.upsert_seen_job(
                             job,
                             notified=False,
@@ -346,6 +426,9 @@ class WorkanaMonitor:
                         detail_url = build_linkedin_job_detail_url(job_id)
                         if config.inter_search_delay_seconds > 0:
                             self._sleep(min(config.inter_search_delay_seconds, 1.5))
+                        if self._cancel_event.is_set():
+                            stats.cancelled = True
+                            break
                         try:
                             detail_html = self._fetcher.fetch(
                                 detail_url,
@@ -357,7 +440,7 @@ class WorkanaMonitor:
                                 job = enrich_linkedin_job(job, detail)
                                 result = evaluate_job(job, effective_filters)
                                 if not result.accepted:
-                                    if not self._dry_run:
+                                    if not is_dry_run:
                                         self._storage.upsert_seen_job(
                                             job,
                                             notified=False,
@@ -402,7 +485,7 @@ class WorkanaMonitor:
                 llm_summary = ""
                 with self._config_lock:
                     active_llm = self._llm_filter
-                if active_llm is not None and active_llm.is_enabled:
+                if not skip_llm and active_llm is not None and active_llm.is_enabled:
                     self._update_status(phase="llm", current_job=job.title)
                     verdict = active_llm.evaluate(job)
                     if verdict is None:
@@ -418,7 +501,7 @@ class WorkanaMonitor:
                         )
                     elif not verdict.accepted or verdict.score < config.ollama.min_score:
                         llm_reason = verdict.format_reject_reason()
-                        if not self._dry_run:
+                        if not is_dry_run:
                             self._storage.upsert_seen_job(
                                 job,
                                 notified=False,
@@ -451,7 +534,7 @@ class WorkanaMonitor:
                         llm_score = verdict.score
                         llm_summary = verdict.summary()
 
-                if self._dry_run:
+                if is_dry_run:
                     logger.info(
                         "[DRY-RUN] MATCH source=%s job=%s title=%r loc=%s budget=%r matches=%s llm_score=%s",
                         job.source,
@@ -504,9 +587,11 @@ class WorkanaMonitor:
                         job.source,
                     )
 
+            if stats.cancelled:
+                break
             self._update_status(searches_done=idx + 1, phase="filtering")
 
-        if seeded_sources_ok:
+        if seeded_sources_ok and not stats.cancelled:
             ordered_sources = tuple(sorted(seeded_sources_ok))
             for src in ordered_sources:
                 self._storage.mark_source_initialized(src)
@@ -515,7 +600,7 @@ class WorkanaMonitor:
                 ordered_sources,
                 stats.jobs_seeded,
             )
-            if config.notify_on_startup_seed and not self._dry_run:
+            if config.notify_on_startup_seed and not is_dry_run:
                 seed_msg = format_seed_message(
                     indexed_count=stats.jobs_seeded,
                     searches_count=seeded_searches_ok,
@@ -523,7 +608,7 @@ class WorkanaMonitor:
                 )
                 self._notifier.send_html(seed_msg)
 
-        if any_blocked and first_block_error is not None:
+        if any_blocked and first_block_error is not None and not is_dry_run:
             self._consecutive_blocks += 1
             backoff = compute_backoff_seconds(
                 self._consecutive_blocks,
@@ -537,12 +622,12 @@ class WorkanaMonitor:
                 self._consecutive_blocks,
             )
             self._maybe_send_block_alert(first_block_error, backoff, config)
-        elif stats.searches_ok > 0:
+        elif stats.searches_ok > 0 and not is_dry_run:
             if self._consecutive_blocks > 0:
                 logger.info("Access restored; resetting consecutive block counter.")
             self._consecutive_blocks = 0
 
-        if not self._dry_run and self._email_tracker is not None:
+        if not is_dry_run and not skip_email and not stats.cancelled and self._email_tracker is not None:
             self._update_status(phase="email", current_search="", current_job="")
             email_stats = self._email_tracker.check_once()
             stats.emails_updated = email_stats.updated

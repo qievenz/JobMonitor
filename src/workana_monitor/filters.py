@@ -54,7 +54,7 @@ _EN_CANDIDATES_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_MODALITY_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+_HYBRID_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     # e.g. "3 days a week in office", "2 dias por semana presencial"
     re.compile(
         r"\b\d+\s*(?:days?|d[íi]as?|x|vezes?|veces?)\s*"
@@ -62,11 +62,11 @@ _MODALITY_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:in[- ]office|on[- ]site|presencial(?:mente)?|no\s+escrit[óo]rio|en\s+(?:la\s+)?oficina)\b",
         re.IGNORECASE,
     ),
-    # e.g. "Modelo: Híbrido", "Modalidade presencial", "Role is hybrid"
+    # e.g. "Modelo: Híbrido", "Role is hybrid", "semi-presencial"
     re.compile(
         r"\b(?:modalidad|modalidade|modelo|esquema|formato|regime|atua[çc][ãa]o|"
         r"trabajo|trabalho|posici[óo]n|vaga|role|position|environment|work)\s*"
-        r"(?::|-|is|es|é)?\s*(?:h[íi]brid[oa]|hybrid|presencial|on-?site|semi[- ]presencial)\b",
+        r"(?::|-|is|es|é)?\s*(?:h[íi]brid[oa]|hybrid|semi[- ]presencial)\b",
         re.IGNORECASE,
     ),
     # e.g. "Hybrid role", "Híbrido modelo"
@@ -74,16 +74,34 @@ _MODALITY_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b(?:hybrid|h[íi]brid[oa])\s+(?:role|position|model|schedule|work|environment|setup|vaga|modalidad|modalidade|modelo)\b",
         re.IGNORECASE,
     ),
+    # e.g. "disponibilidad para ir 2 días presencial / al escritorio"
+    re.compile(
+        r"\b(?:disponibilidad(?:e)?|disposici[óo]n|must|required\s+to|need\s+to|debe(?:r[áa])?|precisa|deve)\s+"
+        r"(?:para\s+)?(?:ir|comparecer|asistir|acudir|atuar|trabalhar|trabajar|estar|work|attend|be)\s+"
+        r"(?:al\s+menos\s+|ao\s+menos\s+)?\d+\s*(?:days?|d[íi]as?|vezes?|veces?)\s+"
+        r"(?:(?:a|per|por|en|na|no)\s*(?:week|semana)\s+)?"
+        r"(?:in[- ]office|on-?site|presencial(?:mente)?|ao\s+escrit[óo]rio|a\s+(?:la\s+)?oficina|no\s+escrit[óo]rio|en\s+(?:la\s+)?oficina)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_ONSITE_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # e.g. "Modalidade presencial", "Esquema: on-site", "100% presencial"
+    re.compile(
+        r"\b(?:modalidad|modalidade|modelo|esquema|formato|regime|atua[çc][ãa]o|"
+        r"trabajo|trabalho|posici[óo]n|vaga|role|position|environment|work|100%)\s*"
+        r"(?::|-|is|es|é)?\s*(?:presencial|on-?site)\b",
+        re.IGNORECASE,
+    ),
     # e.g. "On-site required", "Presencial obrigatório"
     re.compile(
         r"\b(?:on-?site|in[- ]office|presencial)\s+(?:required|mandatory|obligatori[oa]|obrigat[óo]ri[oa]|position|role|vaga)\b",
         re.IGNORECASE,
     ),
-    # e.g. "disponibilidade para ir ao escritório", "must work in-office"
+    # e.g. "disponibilidade para ir ao escritório", "must work in-office" (without day count)
     re.compile(
         r"\b(?:disponibilidad(?:e)?|disposici[óo]n|must|required\s+to|need\s+to|debe(?:r[áa])?|precisa|deve)\s+"
         r"(?:para\s+)?(?:ir|comparecer|asistir|acudir|atuar|trabalhar|trabajar|estar|work|attend|be)\s+"
-        r"(?:al\s+menos\s+|ao\s+menos\s+)?(?:\d+\s*(?:days?|d[íi]as?|vezes?|veces?)\s+)?"
         r"(?:in[- ]office|on-?site|presencial(?:mente)?|ao\s+escrit[óo]rio|a\s+(?:la\s+)?oficina|no\s+escrit[óo]rio|en\s+(?:la\s+)?oficina)\b",
         re.IGNORECASE,
     ),
@@ -94,6 +112,41 @@ _MODALITY_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
 )
+
+_MODALITY_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    _HYBRID_LIMIT_PATTERNS + _ONSITE_LIMIT_PATTERNS
+)
+
+_HYBRID_MODALITY_RE = re.compile(
+    r"\b(?:hybrid|h[íi]brid[oa]|semi[- ]presencial)\b",
+    re.IGNORECASE,
+)
+_ONSITE_MODALITY_RE = re.compile(
+    r"\b(?:on-?site|in[- ]office|presencial|no_remote)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_hybrid_modality(job: Job) -> bool:
+    return bool(_HYBRID_MODALITY_RE.search(job.employment_type or ""))
+
+
+def _is_onsite_modality(job: Job) -> bool:
+    return bool(_ONSITE_MODALITY_RE.search(job.employment_type or ""))
+
+
+def _job_matches_locations(job: Job, rules: tuple[str, ...]) -> bool:
+    cleaned_rules = tuple(r.strip() for r in rules if r.strip())
+    if not cleaned_rules:
+        return False
+    candidates = [loc for loc in job.location_restrictions if loc and loc.strip()]
+    if job.country and job.country.strip():
+        candidates.append(job.country.strip())
+    return any(
+        _matches_location_rule(rule, loc)
+        for loc in candidates
+        for rule in cleaned_rules
+    )
 
 _GEO_LIMIT_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     # (kind, pattern, requires_en_context)
@@ -342,6 +395,8 @@ def detect_remote_restrictions(
     allowed_locations: tuple[str, ...] = (),
     exclude_locations: tuple[str, ...] = (),
     check_modality: bool = True,
+    allow_hybrid: bool = False,
+    allow_onsite: bool = False,
 ) -> tuple[RemoteRestriction, ...]:
     """Detect hidden modality, location, residency, or work-auth limits in job text."""
     text = " \n ".join(part for part in (job.title, job.description) if part and part.strip())
@@ -359,8 +414,11 @@ def detect_remote_restrictions(
             seen_excerpts.add(key)
             findings.append(RemoteRestriction(kind=kind, excerpt=excerpt, location=location))
 
-    if check_modality:
-        for pattern in _MODALITY_LIMIT_PATTERNS:
+    if check_modality and not allow_onsite:
+        modality_patterns = (
+            _ONSITE_LIMIT_PATTERNS if allow_hybrid else _MODALITY_LIMIT_PATTERNS
+        )
+        for pattern in modality_patterns:
             for match in pattern.finditer(text):
                 if _is_negated(text, match.start(), match.end()):
                     continue
@@ -674,8 +732,23 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
                 reject_reason=f"budget_below_min:{int(max_usd)}<{filters.min_budget_usd}",
             )
 
+    onsite_allowed = bool(
+        filters.onsite_allowed_locations
+        and _job_matches_locations(job, filters.onsite_allowed_locations)
+    )
     if filters.require_remote and not job.is_remote:
-        return FilterResult(accepted=False, reject_reason="not_remote")
+        if _is_hybrid_modality(job) and filters.allow_hybrid:
+            pass
+        elif onsite_allowed and (_is_onsite_modality(job) or _is_hybrid_modality(job) or not job.employment_type):
+            pass
+        elif _is_onsite_modality(job) and filters.onsite_allowed_locations and not onsite_allowed:
+            loc_preview = ", ".join(job.location_restrictions[:3]) or job.country or "sin ubicación"
+            return FilterResult(
+                accepted=False,
+                reject_reason=f"onsite_location_not_allowed:{loc_preview}",
+            )
+        else:
+            return FilterResult(accepted=False, reject_reason="not_remote")
 
     if (
         filters.max_bids is not None
@@ -692,7 +765,7 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
         if restrictions:
             if filters.allowed_locations:
                 effective_allowed = _effective_allowed_locations(filters.allowed_locations)
-                is_allowed = any(
+                is_allowed = onsite_allowed or any(
                     _matches_location_rule(allowed, loc)
                     for loc in restrictions
                     for allowed in effective_allowed
@@ -726,6 +799,8 @@ def evaluate_job(job: Job, filters: FilterConfig) -> FilterResult:
             allowed_locations=filters.allowed_locations,
             exclude_locations=filters.exclude_locations,
             check_modality=filters.require_remote,
+            allow_hybrid=filters.allow_hybrid,
+            allow_onsite=onsite_allowed,
         )
         if remote_limits:
             first_limit = remote_limits[0]

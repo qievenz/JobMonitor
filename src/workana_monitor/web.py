@@ -12,7 +12,9 @@ from urllib.parse import parse_qs, urlparse
 from .config import DEFAULT_OLLAMA_PROFILE, MonitorConfig, OllamaConfig, apply_web_config, export_web_config
 from .llm_filter import OllamaJobFilter, list_ollama_models
 from .models import Job
-from .sources import SOURCE_DISPLAY_NAMES, SUPPORTED_SOURCES
+from .monitor import RunOptions
+from .scheduler import AVAILABLE_TIMEZONES
+from .sources import SOURCE_DISPLAY_NAMES, SUPPORTED_SOURCES, normalize_source_name
 from .sources.linkedin import build_linkedin_search_url
 from .storage import JobStorage
 from .web_ui import WEB_UI_HTML
@@ -54,6 +56,8 @@ class ConfigWebServer:
         get_current_config: Callable[[], MonitorConfig],
         on_config_updated: Callable[[MonitorConfig], None],
         on_trigger_cycle: Callable[[], None] | None = None,
+        on_trigger_cycle_with_options: Callable[[RunOptions], None] | None = None,
+        on_cancel_cycle: Callable[[], bool] | None = None,
         get_status: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._host = host
@@ -63,6 +67,8 @@ class ConfigWebServer:
         self._get_current_config = get_current_config
         self._on_config_updated = on_config_updated
         self._on_trigger_cycle = on_trigger_cycle
+        self._on_trigger_cycle_with_options = on_trigger_cycle_with_options
+        self._on_cancel_cycle = on_cancel_cycle
         self._get_status = get_status or (lambda: {"running": False, "phase": "idle"})
         self._lock = threading.RLock()
         self._server = ThreadingHTTPServer((host, port), self._build_handler())
@@ -163,6 +169,7 @@ class ConfigWebServer:
                         email_state = owner._storage.get_email_status()
                         payload = {
                             "sources": owner._ordered_sources(),
+                            "timezones": list(AVAILABLE_TIMEZONES),
                             "config": export_web_config(cfg),
                             "has_override": owner._storage.get_web_config() is not None,
                             "stats": owner._storage.get_source_stats(),
@@ -476,11 +483,66 @@ class ConfigWebServer:
                             },
                         )
                         return
-                    if owner._on_trigger_cycle is not None:
+                    try:
+                        body = self._read_json_body()
+                        raw_sources = body.get("sources")
+                        selected_sources: tuple[str, ...] | None = None
+                        if isinstance(raw_sources, list) and raw_sources:
+                            cleaned: list[str] = []
+                            for raw_s in raw_sources:
+                                norm_s = normalize_source_name(str(raw_s))
+                                if norm_s not in SUPPORTED_SOURCES:
+                                    raise ValueError(f"Fuente inválida: {raw_s!r}")
+                                if norm_s not in cleaned:
+                                    cleaned.append(norm_s)
+                            selected_sources = tuple(cleaned)
+                        run_opts = RunOptions(
+                            sources=selected_sources,
+                            dry_run=bool(body.get("dry_run", False)),
+                            skip_llm=bool(body.get("skip_llm", False)),
+                            skip_email=bool(body.get("skip_email", False)),
+                        )
+                    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+                    if owner._on_trigger_cycle_with_options is not None:
+                        owner._on_trigger_cycle_with_options(run_opts)
+                    elif owner._on_trigger_cycle is not None:
                         owner._on_trigger_cycle()
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True, "running": True, "status": owner._get_status()},
+                        {
+                            "ok": True,
+                            "running": True,
+                            "options": {
+                                "sources": list(run_opts.sources) if run_opts.sources else [],
+                                "dry_run": run_opts.dry_run,
+                                "skip_llm": run_opts.skip_llm,
+                                "skip_email": run_opts.skip_email,
+                            },
+                            "status": owner._get_status(),
+                        },
+                    )
+                    return
+
+                if parsed.path == "/api/run-cancel":
+                    cancelled = (
+                        bool(owner._on_cancel_cycle())
+                        if owner._on_cancel_cycle is not None
+                        else False
+                    )
+                    if not cancelled:
+                        self._send_json(
+                            HTTPStatus.CONFLICT,
+                            {
+                                "ok": False,
+                                "error": "No hay ninguna ejecución activa para cancelar.",
+                            },
+                        )
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "cancelling": True, "status": owner._get_status()},
                     )
                     return
 

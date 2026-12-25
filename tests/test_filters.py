@@ -427,3 +427,124 @@ def test_layer1_and_layer2_core_title_years_and_oncall_filters() -> None:
         max_years_experience=8,
     )
     assert evaluate_job(dba_job, years_only).reject_reason.startswith("years_above_max:11>8:")
+
+
+def test_allow_hybrid_and_onsite_allowed_locations() -> None:
+    filters = FilterConfig(
+        max_bids=None,
+        include_keywords=(".net", "c#"),
+        require_include_match=True,
+        require_remote=True,
+        allow_hybrid=True,
+        onsite_allowed_locations=("cordoba",),
+        check_remote_limits=True,
+        allowed_locations=("worldwide", "latam", "argentina"),
+    )
+
+    # 1. Remote in Argentina -> accepted
+    remote_ar = _make_job(
+        source="linkedin",
+        title="Senior .NET Engineer",
+        description="100% remoto.",
+        country="Argentina",
+        location_restrictions=("Argentina",),
+        employment_type="Remote",
+        is_remote=True,
+    )
+    assert evaluate_job(remote_ar, filters).accepted is True
+
+    # 2. Hybrid in Buenos Aires (even with day count / hybrid wording) -> accepted
+    hybrid_ba = _make_job(
+        source="linkedin",
+        title="Developer .NET Sr",
+        description="Modelo: Híbrido. 2 días por semana presencial en oficinas de Buenos Aires.",
+        country="Provincia de Buenos Aires, Argentina",
+        location_restrictions=("Provincia de Buenos Aires", "Argentina"),
+        employment_type="Hybrid",
+        is_remote=False,
+    )
+    assert evaluate_job(hybrid_ba, filters).accepted is True
+
+    # 3. Hybrid outside Argentina/LATAM -> still rejected by allowed_locations
+    hybrid_mx = _make_job(
+        source="linkedin",
+        title="Senior .NET Engineer",
+        description="Esquema híbrido en CDMX.",
+        country="Ciudad de México, México",
+        location_restrictions=("Ciudad de México", "México"),
+        employment_type="Hybrid",
+        is_remote=False,
+    )
+    res_mx = evaluate_job(hybrid_mx, filters)
+    assert res_mx.accepted is False
+    assert (res_mx.reject_reason or "").startswith("location_restricted:")
+
+    # 4. On-site in Córdoba (accent-insensitive, even without "Argentina") -> accepted
+    onsite_cba = _make_job(
+        source="linkedin",
+        title="Senior C# Developer",
+        description="Modalidad: presencial en Córdoba Capital. 100% presencial.",
+        country="Córdoba y alrededores",
+        location_restrictions=("Córdoba y alrededores",),
+        employment_type="On-site",
+        is_remote=False,
+    )
+    assert evaluate_job(onsite_cba, filters).accepted is True
+
+    # 5. On-site in Buenos Aires (explicit employment_type) -> rejected
+    onsite_ba = _make_job(
+        source="linkedin",
+        title="Senior .NET Developer",
+        description="Excelente equipo de tecnología.",
+        country="Buenos Aires, Argentina",
+        location_restrictions=("Buenos Aires", "Argentina"),
+        employment_type="On-site",
+        is_remote=False,
+    )
+    res_ba_onsite = evaluate_job(onsite_ba, filters)
+    assert res_ba_onsite.accepted is False
+    assert res_ba_onsite.reject_reason == "onsite_location_not_allowed:Buenos Aires, Argentina"
+
+    # 6. Hidden on-site requirement in Buenos Aires (card marked Hybrid / Remote) -> rejected
+    hidden_onsite_ba = _make_job(
+        source="linkedin",
+        title="Senior .NET Developer",
+        description="Modalidad: presencial obligatorio en Microcentro.",
+        country="Buenos Aires, Argentina",
+        location_restrictions=("Buenos Aires", "Argentina"),
+        employment_type="Hybrid",
+        is_remote=False,
+    )
+    res_hidden = evaluate_job(hidden_onsite_ba, filters)
+    assert res_hidden.accepted is False
+    assert (res_hidden.reject_reason or "").startswith("remote_limit:modality:")
+
+    # 7. On-site in Argentina with unspecified city -> rejected (not guaranteed Córdoba)
+    onsite_arg_generic = _make_job(
+        source="linkedin",
+        title="Senior .NET Developer",
+        description="Trabajo presencial.",
+        country="Argentina",
+        location_restrictions=("Argentina",),
+        employment_type="On-site",
+        is_remote=False,
+    )
+    assert evaluate_job(onsite_arg_generic, filters).accepted is False
+
+    # 8. Hybrid with explicit day count inside "disponibilidad para ir" -> allowed
+    hybrid_days_ba = _make_job(
+        source="linkedin",
+        title="Senior .NET Developer",
+        description="Disponibilidad para ir al menos 2 días presencial en oficina.",
+        country="Buenos Aires, Argentina",
+        location_restrictions=("Buenos Aires", "Argentina"),
+        employment_type="Hybrid",
+        is_remote=False,
+    )
+    assert evaluate_job(hybrid_days_ba, filters).accepted is True
+
+    # 9. Remote-only filters (allow_hybrid=False, onsite_allowed_locations=()) remain strict
+    strict = replace(filters, allow_hybrid=False, onsite_allowed_locations=())
+    assert evaluate_job(hybrid_ba, strict).accepted is False
+    assert evaluate_job(onsite_cba, strict).accepted is False
+

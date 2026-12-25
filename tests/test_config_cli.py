@@ -12,7 +12,7 @@ def test_default_project_config_yaml_is_valid() -> None:
 
     sources = {s.source for s in cfg.searches}
     assert sources == {"workana", "himalayas", "remoteok", "weworkremotely", "getonboard", "linkedin"}
-    assert len(cfg.searches) == 11
+    assert len(cfg.searches) == 12
     assert cfg.filters.max_bids == 10
     assert "c#" in cfg.filters.include_keywords
     assert ".net" in cfg.filters.include_keywords
@@ -45,6 +45,33 @@ def test_default_project_config_yaml_is_valid() -> None:
         assert wf.min_client_rating == 4.0
         assert "next.js" in wf.exclude_keywords
         assert "nextjs" in wf.exclude_keywords
+
+
+def test_linkedin_cordoba_and_hybrid_config_yaml() -> None:
+    from workana_monitor.config import apply_web_config, export_web_config
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg = load_config(repo_root / "config.yaml")
+
+    li_ar = next(s for s in cfg.searches if "Remoto / Híbrido (Argentina)" in s.name)
+    li_cba = next(s for s in cfg.searches if "Presencial (Córdoba)" in s.name)
+    li_latam = next(s for s in cfg.searches if "LATAM" in s.name)
+
+    for s in (li_ar, li_cba):
+        fc = cfg.effective_filters(s)
+        assert fc.require_remote is True
+        assert fc.allow_hybrid is True
+        assert fc.onsite_allowed_locations == ("cordoba",)
+
+    latam_fc = cfg.effective_filters(li_latam)
+    assert latam_fc.require_remote is True
+    assert latam_fc.allow_hybrid is False
+    assert latam_fc.onsite_allowed_locations == ()
+
+    exported = export_web_config(cfg)
+    reloaded = apply_web_config(cfg, exported)
+    assert reloaded.source_filters["linkedin"].allow_hybrid is True
+    assert reloaded.source_filters["linkedin"].onsite_allowed_locations == ("cordoba",)
 
 
 def test_cli_flags_parse() -> None:

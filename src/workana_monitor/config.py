@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from .scheduler import ALL_WEEKDAYS, SCHEDULE_MODES, normalize_days, normalize_times, parse_hhmm
 from .sources import SUPPORTED_SOURCES, infer_source_from_url, normalize_source_name
 
 
@@ -20,6 +21,8 @@ class FilterConfig:
     require_verified_payment: bool = False
     require_include_match: bool = False
     require_remote: bool = False
+    allow_hybrid: bool = False
+    onsite_allowed_locations: tuple[str, ...] = ()
     check_remote_limits: bool = True
     max_years_experience: int | None = None
     exclude_on_call: bool = False
@@ -70,8 +73,8 @@ DEFAULT_OLLAMA_PROFILE = (
     "NO usado en producción: Datadog. "
     "Educación: Ing. en Sistemas (UTN, en curso, 60% aprobado — sin título universitario completo). "
     "Idiomas: Español (nativo), Inglés (B2 oral / C1 escrito). "
-    "Modalidad buscada: 100% remoto desde Argentina (Argentina, LATAM o Worldwide). Referencia local: ~ARS 6M brutos/mes. "
-    "Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial o híbrido obligatorio, "
+    "Modalidad buscada: remoto (Argentina, LATAM o Worldwide), híbrido en Argentina o presencial únicamente en Córdoba, Argentina. Referencia local: ~ARS 6M brutos/mes. "
+    "Descartar: restricciones geográficas fuera de Argentina/LATAM/Worldwide, presencial obligatorio fuera de Córdoba (ej. Buenos Aires u otras provincias/países), "
     "guardias 24x7/on-call obligatorias, roles ajenos al stack core (ej. DBA puro, Java/PHP/Ruby/SAP), "
     "título universitario completo estrictamente excluyente, o beneficios/requisitos fiscales locales en otro país."
 )
@@ -103,6 +106,18 @@ class OllamaConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ScheduleConfig:
+    mode: str = "interval"  # "interval" | "daily" | "manual"
+    times: tuple[str, ...] = ("09:00", "13:00", "18:00")
+    days: tuple[int, ...] = ALL_WEEKDAYS
+    timezone: str = "local"
+    run_on_startup: bool = True
+    active_window_enabled: bool = False
+    active_window_start: str = "08:00"
+    active_window_end: str = "22:00"
+
+
+@dataclass(frozen=True, slots=True)
 class MonitorConfig:
     searches: tuple[SearchConfig, ...]
     filters: FilterConfig
@@ -131,6 +146,7 @@ class MonitorConfig:
     web_port: int = 8080
     email: EmailConfig = field(default_factory=EmailConfig)
     ollama: OllamaConfig = field(default_factory=OllamaConfig)
+    schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
 
     def effective_filters(self, search: SearchConfig) -> FilterConfig:
         if search.filters is not None:
@@ -187,6 +203,14 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
     require_remote = bool(
         data.get("require_remote", default.require_remote)
     )
+    allow_hybrid = bool(
+        data.get("allow_hybrid", default.allow_hybrid)
+    )
+    onsite_allowed_locations = (
+        _to_str_tuple(data["onsite_allowed_locations"])
+        if "onsite_allowed_locations" in data
+        else default.onsite_allowed_locations
+    )
     check_remote_limits = bool(
         data.get("check_remote_limits", default.check_remote_limits)
     )
@@ -218,6 +242,8 @@ def _parse_filter_config(raw: dict[str, Any] | None, base: FilterConfig | None =
         require_verified_payment=require_verified,
         require_include_match=require_include,
         require_remote=require_remote,
+        allow_hybrid=allow_hybrid,
+        onsite_allowed_locations=onsite_allowed_locations,
         check_remote_limits=check_remote_limits,
         max_years_experience=max_years_experience,
         exclude_on_call=exclude_on_call,
@@ -393,6 +419,9 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
         profile=str(ollama_raw.get("profile") or DEFAULT_OLLAMA_PROFILE).strip(),
     )
 
+    schedule_raw = raw_data.get("schedule") or monitor_raw.get("schedule") or {}
+    schedule_cfg = _parse_schedule_config(schedule_raw, ScheduleConfig()) if isinstance(schedule_raw, dict) else ScheduleConfig()
+
     return MonitorConfig(
         searches=active_searches,
         all_searches=searches,
@@ -428,6 +457,7 @@ def load_config(config_path: str | Path | None = None) -> MonitorConfig:
         web_port=web_port,
         email=email_cfg,
         ollama=ollama_cfg,
+        schedule=schedule_cfg,
     )
 
 
@@ -441,6 +471,8 @@ def filter_config_to_dict(fc: FilterConfig) -> dict[str, Any]:
         "require_verified_payment": fc.require_verified_payment,
         "require_include_match": fc.require_include_match,
         "require_remote": fc.require_remote,
+        "allow_hybrid": fc.allow_hybrid,
+        "onsite_allowed_locations": list(fc.onsite_allowed_locations),
         "check_remote_limits": fc.check_remote_limits,
         "max_years_experience": fc.max_years_experience,
         "exclude_on_call": fc.exclude_on_call,
@@ -475,6 +507,69 @@ def ollama_config_to_dict(oc: OllamaConfig) -> dict[str, Any]:
     }
 
 
+def schedule_config_to_dict(sc: ScheduleConfig) -> dict[str, Any]:
+    return {
+        "mode": sc.mode,
+        "times": list(sc.times),
+        "days": list(sc.days),
+        "timezone": sc.timezone,
+        "run_on_startup": sc.run_on_startup,
+        "active_window_enabled": sc.active_window_enabled,
+        "active_window_start": sc.active_window_start,
+        "active_window_end": sc.active_window_end,
+    }
+
+
+def _parse_schedule_config(raw: dict[str, Any], base: ScheduleConfig) -> ScheduleConfig:
+    mode = str(raw.get("mode", base.mode) or "interval").strip().lower()
+    if mode not in SCHEDULE_MODES:
+        raise ValueError(
+            f"Modo de programación inválido {mode!r}. Permitidos: {', '.join(SCHEDULE_MODES)}."
+        )
+    times = normalize_times(raw["times"]) if "times" in raw else base.times
+    days = normalize_days(raw["days"]) if "days" in raw else base.days
+    tz_name = str(raw.get("timezone", base.timezone) or "local").strip() or "local"
+    run_on_startup = bool(raw.get("run_on_startup", base.run_on_startup))
+    active_window_enabled = bool(raw.get("active_window_enabled", base.active_window_enabled))
+    win_start_raw = str(raw.get("active_window_start", base.active_window_start) or "08:00").strip()
+    win_end_raw = str(raw.get("active_window_end", base.active_window_end) or "22:00").strip()
+    sh, sm = parse_hhmm(win_start_raw)
+    eh, em = parse_hhmm(win_end_raw)
+    win_start = f"{sh:02d}:{sm:02d}"
+    win_end = f"{eh:02d}:{em:02d}"
+    if mode == "daily" and not times:
+        raise ValueError("En modo 'Horario específico' debes configurar al menos un horario (HH:MM).")
+    if mode == "daily" and not days:
+        raise ValueError("En modo 'Horario específico' debes seleccionar al menos un día.")
+    if mode == "interval" and not days:
+        raise ValueError("Debes seleccionar al menos un día activo.")
+    return ScheduleConfig(
+        mode=mode,
+        times=times,
+        days=days,
+        timezone=tz_name,
+        run_on_startup=run_on_startup,
+        active_window_enabled=active_window_enabled,
+        active_window_start=win_start,
+        active_window_end=win_end,
+    )
+
+
+def execution_config_to_dict(config: MonitorConfig) -> dict[str, Any]:
+    return {
+        "poll_interval_seconds": config.poll_interval_seconds,
+        "poll_jitter_seconds": config.poll_jitter_seconds,
+        "inter_search_delay_seconds": config.inter_search_delay_seconds,
+        "request_timeout_seconds": config.request_timeout_seconds,
+        "seed_on_first_run": config.seed_on_first_run,
+        "notify_on_startup_seed": config.notify_on_startup_seed,
+        "backoff_base_seconds": config.backoff_base_seconds,
+        "backoff_max_seconds": config.backoff_max_seconds,
+        "block_alert_cooldown_seconds": config.block_alert_cooldown_seconds,
+        "description_max_chars": config.description_max_chars,
+    }
+
+
 def export_web_config(config: MonitorConfig) -> dict[str, Any]:
     all_searches = config.configured_searches()
     effective_source_filters: dict[str, FilterConfig] = {}
@@ -501,6 +596,8 @@ def export_web_config(config: MonitorConfig) -> dict[str, Any]:
 
     return {
         "poll_interval_seconds": config.poll_interval_seconds,
+        "execution": execution_config_to_dict(config),
+        "schedule": schedule_config_to_dict(config.schedule),
         "global_filters": filter_config_to_dict(config.filters),
         "source_filters": {
             src: filter_config_to_dict(fc)
@@ -593,6 +690,63 @@ def apply_web_config(base: MonitorConfig, data: dict[str, Any]) -> MonitorConfig
         if poll_interval < 30:
             raise ValueError("poll_interval_seconds must be at least 30 seconds.")
 
+    poll_jitter = base.poll_jitter_seconds
+    inter_search_delay = base.inter_search_delay_seconds
+    request_timeout = base.request_timeout_seconds
+    seed_on_first_run = base.seed_on_first_run
+    notify_on_startup_seed = base.notify_on_startup_seed
+    backoff_base = base.backoff_base_seconds
+    backoff_max = base.backoff_max_seconds
+    block_alert_cooldown = base.block_alert_cooldown_seconds
+    description_max_chars = base.description_max_chars
+
+    if isinstance(data.get("execution"), dict):
+        raw_ex = data["execution"]
+        if "poll_interval_seconds" in raw_ex and raw_ex["poll_interval_seconds"] not in (None, ""):
+            poll_interval = int(raw_ex["poll_interval_seconds"])
+            if poll_interval < 30:
+                raise ValueError("poll_interval_seconds must be at least 30 seconds.")
+        if "poll_jitter_seconds" in raw_ex and raw_ex["poll_jitter_seconds"] not in (None, ""):
+            poll_jitter = int(raw_ex["poll_jitter_seconds"])
+            if poll_jitter < 0 or poll_jitter > 3600:
+                raise ValueError("poll_jitter_seconds debe estar entre 0 y 3600.")
+        if "inter_search_delay_seconds" in raw_ex and raw_ex["inter_search_delay_seconds"] not in (None, ""):
+            inter_search_delay = float(raw_ex["inter_search_delay_seconds"])
+            if inter_search_delay < 0 or inter_search_delay > 60:
+                raise ValueError("inter_search_delay_seconds debe estar entre 0 y 60.")
+        if "request_timeout_seconds" in raw_ex and raw_ex["request_timeout_seconds"] not in (None, ""):
+            request_timeout = float(raw_ex["request_timeout_seconds"])
+            if request_timeout < 1 or request_timeout > 120:
+                raise ValueError("request_timeout_seconds debe estar entre 1 y 120.")
+        if "seed_on_first_run" in raw_ex:
+            seed_on_first_run = bool(raw_ex["seed_on_first_run"])
+        if "notify_on_startup_seed" in raw_ex:
+            notify_on_startup_seed = bool(raw_ex["notify_on_startup_seed"])
+        if "backoff_base_seconds" in raw_ex and raw_ex["backoff_base_seconds"] not in (None, ""):
+            backoff_base = int(raw_ex["backoff_base_seconds"])
+            if backoff_base < 10 or backoff_base > 3600:
+                raise ValueError("backoff_base_seconds debe estar entre 10 y 3600.")
+        if "backoff_max_seconds" in raw_ex and raw_ex["backoff_max_seconds"] not in (None, ""):
+            backoff_max = int(raw_ex["backoff_max_seconds"])
+            if backoff_max < 30 or backoff_max > 86400:
+                raise ValueError("backoff_max_seconds debe estar entre 30 y 86400.")
+        if backoff_max < backoff_base:
+            backoff_max = backoff_base
+        if "block_alert_cooldown_seconds" in raw_ex and raw_ex["block_alert_cooldown_seconds"] not in (None, ""):
+            block_alert_cooldown = int(raw_ex["block_alert_cooldown_seconds"])
+            if block_alert_cooldown < 0 or block_alert_cooldown > 86400:
+                raise ValueError("block_alert_cooldown_seconds debe estar entre 0 y 86400.")
+        if "description_max_chars" in raw_ex and raw_ex["description_max_chars"] not in (None, ""):
+            description_max_chars = int(raw_ex["description_max_chars"])
+            if description_max_chars < 50 or description_max_chars > 2000:
+                raise ValueError("description_max_chars debe estar entre 50 y 2000.")
+
+    schedule_cfg = (
+        _parse_schedule_config(data["schedule"], base.schedule)
+        if isinstance(data.get("schedule"), dict)
+        else base.schedule
+    )
+
     ollama_cfg = base.ollama
     if isinstance(data.get("ollama"), dict):
         raw_ol = data["ollama"]
@@ -628,5 +782,15 @@ def apply_web_config(base: MonitorConfig, data: dict[str, Any]) -> MonitorConfig
         filters=global_filters,
         source_filters=source_filters,
         poll_interval_seconds=poll_interval,
+        poll_jitter_seconds=poll_jitter,
+        inter_search_delay_seconds=inter_search_delay,
+        request_timeout_seconds=request_timeout,
+        seed_on_first_run=seed_on_first_run,
+        notify_on_startup_seed=notify_on_startup_seed,
+        backoff_base_seconds=backoff_base,
+        backoff_max_seconds=backoff_max,
+        block_alert_cooldown_seconds=block_alert_cooldown,
+        description_max_chars=description_max_chars,
         ollama=ollama_cfg,
+        schedule=schedule_cfg,
     )
