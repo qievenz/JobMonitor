@@ -76,7 +76,7 @@ def _run_test_telegram(config: MonitorConfig) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="workana-monitor",
-        description="Lightweight public Workana job monitor with instant Telegram alerts.",
+        description="Lightweight public multi-source job monitor (JobMonitor) with Telegram alerts and Web UI.",
     )
     parser.add_argument(
         "--config",
@@ -283,5 +283,5 @@ def main(argv: list[str] | None = None) -> int:
             if llm_filter is not None:
                 llm_filter.close()
 
-    logger.info("Workana Monitor stopped cleanly.")
+    logger.info("JobMonitor stopped cleanly.")
     return 0

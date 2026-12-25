@@ -101,7 +101,7 @@ def test_seed_then_deduplicate_then_notify_new_job(tmp_path: Path) -> None:
         assert stats1.jobs_seeded == 8
         assert stats1.jobs_notified == 0
         assert len(sent_messages) == 1
-        assert "Workana Monitor iniciado" in sent_messages[0]
+        assert "JobMonitor iniciado" in sent_messages[0]
         assert "8" in sent_messages[0]
 
         # Cycle 2: Same HTML -> 0 alerts

@@ -158,7 +158,7 @@ def format_seed_message(
 ) -> str:
     if not sources or sources == ("workana",):
         return (
-            "🟢 <b>Workana Monitor iniciado</b>\n"
+            "🟢 <b>JobMonitor iniciado</b>\n"
             f"Se indexaron <b>{indexed_count}</b> proyectos base "
             f"de <b>{searches_count}</b> búsqueda(s) sin enviar alertas masivas.\n"
             "A partir de ahora recibirás alertas instantáneas solo de proyectos nuevos."
@@ -231,7 +231,7 @@ def format_block_alert_message(
         if source and source != "workana"
         else ""
     )
-    header_prefix = "Job Monitor" if title_source else "Workana Monitor"
+    header_prefix = "JobMonitor"
     return (
         f"⚠️ <b>{header_prefix}: {title_source}acceso bloqueado / limitado</b>\n"
         f"• <b>Estado HTTP:</b> {status_str}\n"
